@@ -16,17 +16,69 @@ pub struct PropfindResponse {
     pub getctag: Option<String>,
 }
 
+#[derive(Default)]
+struct XmlText {
+    value: String,
+    invalid: bool,
+    cdata: String,
+}
+
+impl XmlText {
+    fn push_text(&mut self, text: &quick_xml::events::BytesText<'_>) {
+        match text.decode() {
+            Ok(value) => self.value.push_str(&value),
+            Err(_) => self.invalid = true,
+        }
+    }
+
+    fn push_reference(&mut self, reference: &quick_xml::events::BytesRef<'_>) {
+        match reference.resolve_char_ref() {
+            Ok(Some(character)) => self.value.push(character),
+            Ok(None) => match reference
+                .decode()
+                .ok()
+                .and_then(|name| quick_xml::escape::resolve_predefined_entity(&name))
+            {
+                Some(entity) => self.value.push_str(entity),
+                None => self.invalid = true,
+            },
+            Err(_) => self.invalid = true,
+        }
+    }
+
+    fn push_cdata(&mut self, text: &quick_xml::events::BytesCData<'_>) {
+        self.cdata.push_str(self.value.trim());
+        self.value.clear();
+        match text.decode() {
+            Ok(value) => self.cdata.push_str(&value),
+            Err(_) => self.invalid = true,
+        }
+    }
+
+    fn take(&mut self) -> Option<String> {
+        let text = std::mem::take(self);
+        if text.invalid {
+            None
+        } else {
+            let mut value = text.cdata;
+            value.push_str(text.value.trim());
+            Some(value)
+        }
+    }
+}
+
 pub fn parse_multistatus(xml: &str) -> Vec<PropfindResponse> {
     let mut reader = Reader::from_str(xml);
-    reader.config_mut().trim_text(true);
     let mut responses = Vec::new();
     let mut current = PropfindResponse::default();
     let mut in_response = false;
     let mut buf = Vec::new();
     let mut path: Vec<String> = Vec::new();
+    let mut text = XmlText::default();
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(e)) => {
+                text = XmlText::default();
                 let local = local_name(&e.name().as_ref());
                 path.push(local.clone());
                 if local == "response" {
@@ -40,7 +92,7 @@ pub fn parse_multistatus(xml: &str) -> Vec<PropfindResponse> {
                     for attr in e.attributes().flatten() {
                         if local_name(attr.key.as_ref()) == "name"
                             && attr
-                                .unescape_value()
+                                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
                                 .map(|v| v.eq_ignore_ascii_case("VEVENT"))
                                 .unwrap_or(false)
                         {
@@ -50,6 +102,7 @@ pub fn parse_multistatus(xml: &str) -> Vec<PropfindResponse> {
                 }
             }
             Ok(Event::Empty(e)) => {
+                text = XmlText::default();
                 let local = local_name(&e.name().as_ref());
                 if local == "calendar" && path.iter().any(|p| p == "resourcetype") {
                     current.resource_type_calendar = true;
@@ -58,7 +111,7 @@ pub fn parse_multistatus(xml: &str) -> Vec<PropfindResponse> {
                     for attr in e.attributes().flatten() {
                         if local_name(attr.key.as_ref()) == "name"
                             && attr
-                                .unescape_value()
+                                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
                                 .map(|v| v.eq_ignore_ascii_case("VEVENT"))
                                 .unwrap_or(false)
                         {
@@ -72,36 +125,38 @@ pub fn parse_multistatus(xml: &str) -> Vec<PropfindResponse> {
                     }
                 }
             }
-            Ok(Event::Text(t)) => {
-                let text = t.unescape().unwrap_or_default().to_string();
-                let leaf = path.last().cloned().unwrap_or_default();
-                if !in_response {
-                    continue;
-                }
-                match leaf.as_str() {
-                    "href" => {
-                        if path.iter().any(|p| p == "current-user-principal") {
-                            current.current_user_principal = Some(text);
-                        } else if path.iter().any(|p| p == "calendar-home-set") {
-                            current.calendar_home_set = Some(text);
-                        } else if path.iter().any(|p| p == "calendar-user-address-set") {
-                            current.calendar_user_addresses.push(text);
-                        } else if path.iter().any(|p| p == "schedule-outbox-URL") {
-                            current.schedule_outbox = Some(text);
-                        } else if current.href.is_empty() {
-                            current.href = text;
-                        }
-                    }
-                    "displayname" => current.displayname = Some(text),
-                    "calendar-color" | "color" => current.calendar_color = Some(text),
-                    "getctag" | "getetag" => {
-                        current.getctag = Some(text.trim_matches('"').to_owned())
-                    }
-                    _ => {}
-                }
-            }
+            Ok(Event::Text(t)) => text.push_text(&t),
+            Ok(Event::GeneralRef(reference)) => text.push_reference(&reference),
+            Ok(Event::CData(t)) => text.push_cdata(&t),
             Ok(Event::End(e)) => {
                 let local = local_name(&e.name().as_ref());
+                if in_response {
+                    if let Some(value) = text.take().filter(|value| !value.is_empty()) {
+                        match local.as_str() {
+                            "href" => {
+                                if path.iter().any(|p| p == "current-user-principal") {
+                                    current.current_user_principal = Some(value);
+                                } else if path.iter().any(|p| p == "calendar-home-set") {
+                                    current.calendar_home_set = Some(value);
+                                } else if path.iter().any(|p| p == "calendar-user-address-set") {
+                                    current.calendar_user_addresses.push(value);
+                                } else if path.iter().any(|p| p == "schedule-outbox-url") {
+                                    current.schedule_outbox = Some(value);
+                                } else if current.href.is_empty() {
+                                    current.href = value;
+                                }
+                            }
+                            "displayname" => current.displayname = Some(value),
+                            "calendar-color" | "color" => current.calendar_color = Some(value),
+                            "getctag" | "getetag" => {
+                                current.getctag = Some(value.trim_matches('"').to_owned())
+                            }
+                            _ => {}
+                        }
+                    }
+                } else {
+                    text = XmlText::default();
+                }
                 if local == "response" && in_response {
                     responses.push(std::mem::take(&mut current));
                     in_response = false;
@@ -118,9 +173,7 @@ pub fn parse_multistatus(xml: &str) -> Vec<PropfindResponse> {
 }
 
 pub fn parse_calendar_query(xml: &str) -> Vec<(String, Option<String>, String)> {
-    // href, etag, calendar-data
     let mut reader = Reader::from_str(xml);
-    reader.config_mut().trim_text(true);
     let mut out = Vec::new();
     let mut href = String::new();
     let mut etag = None;
@@ -128,9 +181,11 @@ pub fn parse_calendar_query(xml: &str) -> Vec<(String, Option<String>, String)> 
     let mut in_response = false;
     let mut path: Vec<String> = Vec::new();
     let mut buf = Vec::new();
+    let mut text = XmlText::default();
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(e)) => {
+                text = XmlText::default();
                 let local = local_name(&e.name().as_ref());
                 path.push(local.clone());
                 if local == "response" {
@@ -140,26 +195,22 @@ pub fn parse_calendar_query(xml: &str) -> Vec<(String, Option<String>, String)> 
                     data.clear();
                 }
             }
-            Ok(Event::Text(t)) => {
-                if !in_response {
-                    continue;
-                }
-                let text = t.unescape().unwrap_or_default().to_string();
-                let leaf = path.last().cloned().unwrap_or_default();
-                match leaf.as_str() {
-                    "href" if href.is_empty() => href = text,
-                    "getetag" => etag = Some(text.trim_matches('"').to_owned()),
-                    "calendar-data" => data.push_str(&text),
-                    _ => {}
-                }
-            }
-            Ok(Event::CData(t)) => {
-                if path.last().map(|s| s.as_str()) == Some("calendar-data") {
-                    data.push_str(&String::from_utf8_lossy(&t));
-                }
-            }
+            Ok(Event::Empty(_)) => text = XmlText::default(),
+            Ok(Event::Text(t)) => text.push_text(&t),
+            Ok(Event::GeneralRef(reference)) => text.push_reference(&reference),
+            Ok(Event::CData(t)) => text.push_cdata(&t),
             Ok(Event::End(e)) => {
                 let local = local_name(&e.name().as_ref());
+                if let Some(value) = text.take().filter(|value| !value.is_empty()) {
+                    if in_response {
+                        match local.as_str() {
+                            "href" if href.is_empty() => href = value,
+                            "getetag" => etag = Some(value.trim_matches('"').to_owned()),
+                            "calendar-data" => data.push_str(&value),
+                            _ => {}
+                        }
+                    }
+                }
                 if local == "response" && in_response {
                     if !data.is_empty() {
                         out.push((href.clone(), etag.clone(), data.clone()));

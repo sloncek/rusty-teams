@@ -30,5 +30,7 @@ runs:
         # and friends alongside). The distro clang above stays: it carries
         # libclang-dev, which bindgen loads for nokhwa, and mold is the linker.
         curl -fsSL https://apt.llvm.org/llvm.sh -o "$RUNNER_TEMP/llvm.sh"
+        # Fail closed if the upstream installer changes. Update this digest after review.
+        echo "03878e08f47b66cc95bc4b544b0db3c6d9ce8d60e6cf2492ae357984330a9eae  $RUNNER_TEMP/llvm.sh" | sha256sum -c -
         sudo bash "$RUNNER_TEMP/llvm.sh" 21
         sudo apt-get install --no-install-recommends -y clang-21

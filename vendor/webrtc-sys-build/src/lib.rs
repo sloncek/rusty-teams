@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::path::PathBuf;
+mod verified_archive;
+
 use std::{
     collections::HashSet,
     env,
@@ -197,69 +198,87 @@ pub fn configure_jni_symbols() -> Result<()> {
 }
 
 pub fn download_webrtc() -> Result<()> {
-    let dir = scratch::path(SCRATH_PATH);
-    // temporary fix to avoid github workflow issue
-    fs::create_dir_all(&dir).context("Failed to create scratch_path")?;
-    let flock = File::create(dir.join(".lock"))
-        .context("Failed to create lock file for WebRTC download")?;
-    flock.lock_exclusive().context("Failed to acquire exclusive lock for WebRTC download")?;
-
-    let webrtc_dir = webrtc_dir();
-    if webrtc_dir.exists() {
+    // An explicitly configured custom build (for example Nix's verified input)
+    // is supplied by the caller and is outside this downloader's trust boundary.
+    if let Some(custom) = custom_dir() {
+        if !custom.is_dir() {
+            return Err(anyhow!(
+                "custom WebRTC directory does not exist: {}",
+                custom.display()
+            ));
+        }
         return Ok(());
     }
 
-    let mut resp = reqwest::blocking::get(download_url());
-    for attempt in 1..3 {
-        let transient = match &resp {
-            Ok(resp) => {
-                resp.status().is_server_error() || resp.status() == StatusCode::TOO_MANY_REQUESTS
+    let triple = webrtc_triple();
+    let expected = verified_archive::expected_digest(WEBRTC_TAG, &triple)?;
+    let dir = scratch::path(SCRATH_PATH);
+    fs::create_dir_all(&dir).context("Failed to create scratch_path")?;
+    let flock = File::create(dir.join(".lock")).context("Failed to create WebRTC lock")?;
+    flock
+        .lock_exclusive()
+        .context("Failed to acquire WebRTC lock")?;
+
+    let archive_path = dir.join(format!("{triple}-{WEBRTC_TAG}.zip"));
+    if !archive_path.try_exists()? {
+        let mut resp =
+            reqwest::blocking::get(download_url()).context("Failed to download WebRTC")?;
+        for attempt in 1..3 {
+            if !resp.status().is_server_error() && resp.status() != StatusCode::TOO_MANY_REQUESTS {
+                break;
             }
-            Err(_) => true,
-        };
-        if !transient {
-            break;
+            println!("cargo:warning=WebRTC download attempt {attempt} failed, retrying in 5s");
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            resp = reqwest::blocking::get(download_url()).context("Failed to download WebRTC")?;
         }
-        println!("cargo:warning=webrtc download attempt {} failed, retrying in 5s...", attempt);
-        std::thread::sleep(std::time::Duration::from_secs(5));
-        resp = reqwest::blocking::get(download_url());
+        if resp.status() != StatusCode::OK {
+            return Err(anyhow!("failed to download WebRTC: {}", resp.status()));
+        }
+        let temporary = archive_path.with_extension("zip.part");
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+            .context("Failed to create temporary WebRTC archive")?;
+        let result = (|| -> Result<()> {
+            resp.copy_to(&mut file)
+                .context("Failed to write WebRTC archive")?;
+            drop(file);
+            verified_archive::verify_archive(&temporary, expected)?;
+            fs::rename(&temporary, &archive_path)
+                .context("Failed to cache verified WebRTC archive")?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&temporary);
+        }
+        result?;
     }
-    let mut resp = resp.context("Failed to send HTTP request to download WebRTC")?;
-    if resp.status() != StatusCode::OK {
-        return Err(anyhow!("failed to download webrtc: {}", resp.status()));
+    verified_archive::verify_archive(&archive_path, expected)?;
+
+    let destination = webrtc_dir();
+    if destination.try_exists()? {
+        return verified_archive::verify_extracted(&archive_path, &destination, &triple)
+            .context("Invalid WebRTC cache; remove it and rebuild");
     }
-
-    let out_dir = env::var("OUT_DIR").unwrap();
-    let tmp_path = PathBuf::from(out_dir).join("webrtc.zip");
-    let mut file = fs::File::options()
-        .write(true)
-        .read(true)
-        .create(true)
-        .open(&tmp_path)
-        .context("Failed to create temporary file for WebRTC download")?;
-    resp.copy_to(&mut file).context("Failed to write WebRTC download to temporary file")?;
-
-    // Extract into a sibling temp dir, then atomically rename into place so concurrent
-    // observers see either no `webrtc_dir` or a fully-populated one — never the partially-
-    // extracted state that made `fs::copy(webrtc_dir/LICENSE.md, …)` in callers flaky.
-    let tmp_extract = webrtc_dir.parent().unwrap().join(format!(".{}.tmp", webrtc_triple()));
-    let _ = fs::remove_dir_all(&tmp_extract); // clean up leftover from a crashed build
-    fs::create_dir_all(&tmp_extract).context("Failed to create temp extraction dir")?;
-
-    let mut archive = zip::ZipArchive::new(file).context("Failed to open WebRTC zip archive")?;
-    archive.extract(&tmp_extract).context("Failed to extract WebRTC archive")?;
-    drop(archive);
-
-    // The zip root is `{triple}/`, so extracted content sits at `tmp_extract/{triple}/`.
-    fs::rename(tmp_extract.join(webrtc_triple()), &webrtc_dir)
-        .context("Failed to move extracted WebRTC into place")?;
-    let _ = fs::remove_dir_all(&tmp_extract);
-
-    #[cfg(unix)]
-    ensure_owner_readable(&webrtc_dir).context("Failed to normalize libwebrtc file permissions")?;
-
-    fs::remove_file(&tmp_path).context("Failed to remove temporary WebRTC zip file")?;
-    Ok(())
+    let parent = destination.parent().context("WebRTC cache has no parent")?;
+    fs::create_dir_all(parent)?;
+    let temporary = parent.join(format!(".{triple}.tmp"));
+    fs::create_dir(&temporary).context("Failed to create WebRTC extraction directory")?;
+    let result = (|| -> Result<()> {
+        let mut archive = zip::ZipArchive::new(File::open(&archive_path)?)?;
+        archive
+            .extract(&temporary)
+            .context("Failed to extract WebRTC archive")?;
+        let extracted = temporary.join(&triple);
+        verified_archive::verify_extracted(&archive_path, &extracted, &triple)?;
+        #[cfg(unix)]
+        ensure_owner_readable(&extracted).context("Failed to normalize WebRTC file permissions")?;
+        fs::rename(extracted, &destination).context("Failed to install verified WebRTC")?;
+        Ok(())
+    })();
+    let _ = fs::remove_dir_all(&temporary);
+    result
 }
 
 #[cfg(unix)]

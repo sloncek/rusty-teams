@@ -56,4 +56,43 @@ END:VCALENDAR</c:calendar-data>
         assert!(items[0].2.contains("UID:1"));
         assert_eq!(items[0].1.as_deref(), Some("etag1"));
     }
+    #[test]
+    fn decodes_entities_without_losing_surrounding_spaces() {
+        let xml = r#"<multistatus><response>
+            <href>/calendar?a=1&amp;b=2</href>
+            <displayname>Work &amp; Personal &#x26; &#65;</displayname>
+            <comp name="V&#69;VENT"/>
+        </response></multistatus>"#;
+        let responses = parse_multistatus(xml);
+        assert_eq!(responses.len(), 1);
+        assert_eq!(responses[0].href, "/calendar?a=1&b=2");
+        assert_eq!(
+            responses[0].displayname.as_deref(),
+            Some("Work & Personal & A")
+        );
+        assert!(responses[0].supports_vevent);
+    }
+
+    #[test]
+    fn calendar_data_preserves_entities_and_cdata() {
+        let xml = r#"<multistatus><response><href>/a&amp;b</href>
+            <getetag>&quot;v1&quot;</getetag>
+            <calendar-data>SUMMARY:Work &amp; Home</calendar-data>
+        </response><response><href>/c</href>
+            <calendar-data>
+            <![CDATA[SUMMARY:A & B]]>
+            </calendar-data>
+        </response></multistatus>"#;
+        let items = parse_calendar_query(xml);
+        assert_eq!(items.len(), 2);
+        assert_eq!(
+            items[0],
+            (
+                "/a&b".to_owned(),
+                Some("v1".to_owned()),
+                "SUMMARY:Work & Home".to_owned()
+            )
+        );
+        assert_eq!(items[1].2, "SUMMARY:A & B");
+    }
 }

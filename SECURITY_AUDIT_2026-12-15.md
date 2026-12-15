@@ -65,3 +65,39 @@ Recommendation — Associate sessions and scheduled wakeups with an authenticate
 ## Disclosure
 
 The repository is public. This report contains code references and defensive recommendations only. Follow [SECURITY.md](SECURITY.md) for private reporting of any confirmed upstream vulnerability.
+
+## Supply-chain audit and remediation
+
+The baseline `Cargo.lock` at the revision above was checked with `cargo-audit` 0.23.0 against [RustSec advisory-db](https://github.com/RustSec/advisory-db) commit `e6a4960f44887d97ef7978baf51dbfcb12c89ef2`. No target filters or ignored advisories were used. The baseline had 13 vulnerability matches, 12 unsound warnings and 15 unmaintained warnings. Matches indicate affected package versions, and do not establish that every affected function is reachable in this application.
+
+| Package before update | RustSec advisories |
+| --- | --- |
+| libsqlite3-sys 0.35.0 | [0459](https://rustsec.org/advisories/RUSTSEC-2026-0459.html) |
+| quick-xml 0.37.5 | [0194](https://rustsec.org/advisories/RUSTSEC-2026-0194.html), [0195](https://rustsec.org/advisories/RUSTSEC-2026-0195.html) |
+| rmcp 3.5.1 | [0457](https://rustsec.org/advisories/RUSTSEC-2026-0457.html), [0461](https://rustsec.org/advisories/RUSTSEC-2026-0461.html), [0462](https://rustsec.org/advisories/RUSTSEC-2026-0462.html) |
+| rustls-webpki 0.103.15 | [0382](https://rustsec.org/advisories/RUSTSEC-2026-0382.html) |
+| serde_json 1.0.151 | [0649](https://rustsec.org/advisories/RUSTSEC-2026-0649.html), [0650](https://rustsec.org/advisories/RUSTSEC-2026-0650.html), [0659](https://rustsec.org/advisories/RUSTSEC-2026-0659.html) |
+| url 2.5.8 | [0592](https://rustsec.org/advisories/RUSTSEC-2026-0592.html) |
+| webpki-roots and webpki-root-certs 1.0.9 | [0381](https://rustsec.org/advisories/RUSTSEC-2026-0381.html), [0383](https://rustsec.org/advisories/RUSTSEC-2026-0383.html) |
+
+The updated lockfile reports zero vulnerability matches against the same database. One unsound warning remains for transitive `glib` 0.18.5 ([RUSTSEC-2024-0429](https://rustsec.org/advisories/RUSTSEC-2024-0429.html)); addressing it requires a larger GTK dependency migration. Fifteen unmaintained warnings remain. These warnings and platform-specific reachability warrant follow-up.
+
+The known malicious `arrayref` 0.3.10 release is described in [RUSTSEC-2026-0260](https://rustsec.org/advisories/RUSTSEC-2026-0260.html). The lockfile uses 0.3.9, which the advisory marks unaffected. The review found no confirmed backdoor. Advisory matching and targeted source inspection cannot establish the absence of unknown malicious code or verify every binary dependency.
+
+The remediation pins SHA-256 digests for the reviewed WebRTC release archives, checks downloaded archives and extracted cache contents, pins the Linux LLVM installer digest, and removes the network fetch from the flake tag script. WebRTC digests were compared with the upstream release metadata. Custom WebRTC directories remain explicitly trusted inputs. Other mutable GitHub Action references still warrant pinning and provenance controls.
+
+A read-only [dependency audit workflow](.github/workflows/security-audit.yml) runs on pull requests, main pushes and weekly. It verifies the pinned cargo-audit release before execution. The default audit fails on vulnerability matches and reports warnings separately.
+
+## Application findings after remediation
+
+- Findings 2 and 3 are mitigated by exclusive temporary creation, restrictive Unix permissions and rejection of unsafe existing backups. Windows ACL behavior still needs platform testing.
+- Finding 4 is mitigated by rechecking policy and grants before dispatch. A short race remains between dispatch and network delivery.
+- Findings 1 and 5 retain a shared-token trust boundary. The trust assumption is documented; separate authenticated client identities and per-client wakeup isolation remain future work. Only share the token with trusted clients.
+
+## Verification
+
+- `cargo test -p mcp --lib --locked` passed 61 tests on Linux.
+- `cargo check -p chatsvc --locked` and four targeted CalDAV XML tests passed on Linux.
+- Four flake script tests and three isolated WebRTC verification tests passed. A Linux release archive passed digest and extracted-cache verification. That full verification took about three minutes in the test environment.
+- The updated lockfile passed the vulnerability check against the same RustSec database. The remaining `glib` unsound warning and unmaintained warnings are described above.
+- A full desktop build, Windows ACL tests and end-to-end network-delivery tests were not run locally.

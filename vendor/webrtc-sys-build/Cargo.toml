@@ -51,6 +51,9 @@ version = "1.0"
 [dependencies.semver]
 version = "1.0"
 
+[dependencies.sha2]
+version = "0.10"
+
 [dependencies.zip]
 version = "9.0.5"
 features = ["deflate"]
