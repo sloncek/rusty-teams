@@ -6,7 +6,7 @@ Reviewed revision: `cd00fe0fa4b7b3e3b68cc0a2e02a7b8326938d6c`
 
 ## Scope
 
-Targeted static review of MCP authorization and write review, local configuration installation, release signing and GitHub Actions. No runtime tests, dependency vulnerability scan or exploitation were performed. Findings require validation in the relevant deployment.
+Targeted static review of MCP authorization and write review, local configuration installation, agent wakeups, release signing and GitHub Actions. A second independent AppSec review examined the original findings and identified two additional candidates. No runtime tests, dependency vulnerability scan or exploitation were performed. Findings require validation in the relevant deployment.
 
 ## Findings
 
@@ -34,6 +34,22 @@ Evidence — [bearer entry](crates/mcp/src/install/entry.rs#L13-L18), [serialize
 
 Recommendation — Warn about permissive destination permissions or securely restrict access with user awareness. Consider storing credentials separately where clients support it. Check backup permissions and Windows ACLs as well.
 
+### 4. Pending direct writes may outlive permission revocation
+
+**Severity — Medium, unconfirmed timing issue.** The MCP request records whether review is needed when the proposal is created. The direct-delivery path subsequently selects proposals marked direct and appears to deliver them without rechecking the current grant or policy. If permission is revoked or expires between those steps, a queued proposal may still be sent. The practical timing window and behavior after policy changes need an integration test.
+
+Evidence — [initial decision](crates/mcp/src/tools.rs#L765-L767), [direct queue selection](crates/app-state/src/agent_api/mod.rs#L345-L365), [delivery](crates/app/src/agent_direct.rs#L97-L150), [grant revocation](crates/mcp/src/hub.rs#L379-L400).
+
+Recommendation — Recheck current write access and review requirements immediately before delivery. Move proposals to review or discard them when authorization has changed. Test revocation and expiry while a proposal is queued.
+
+### 5. Wakeup scheduling may cross client boundaries
+
+**Severity — Medium, conditional and unconfirmed in integration.** The scheduler checks that a supplied session ID belongs to an application session. The execution path then uses that session and the supplied prompt. A client with the shared MCP token and knowledge of another session ID may be able to schedule work in that session. Impact depends on whether clients are mutually trusted and on the tools available to the resumed agent.
+
+Evidence — [session check and scheduling](crates/mcp/src/hub.rs#L321-L339), [wakeup dispatch](crates/app-state/src/agents/runs/wakeups.rs#L123-L163).
+
+Recommendation — Associate sessions and scheduled wakeups with an authenticated client identity. If shared-token clients are intentionally equally trusted, document that assumption. Test cross-client scheduling and cancellation with distinct client credentials.
+
 ## Hardening observations
 
 - GitHub Actions references several actions by mutable version tags. Pin third-party actions to reviewed full commit SHAs and automate updates, especially in the release job with contents write access and signing credentials. See [release workflow](.github/workflows/build.yml#L216-L232) and [signing step](.github/workflows/build.yml#L334-L354). This is a supply-chain hardening recommendation; no compromised action was identified.
@@ -41,9 +57,10 @@ Recommendation — Warn about permissive destination permissions or securely res
 
 ## Priorities
 
-1. Clarify the intended trust boundary for clients sharing a token and address grant isolation if required.
-2. Harden temporary-file and backup creation, and test credential permissions.
-3. Pin release workflow dependencies and run automated dependency auditing in CI.
+1. Clarify the intended trust boundary for clients sharing a token, including grants and wakeups.
+2. Test permission revocation and expiry before direct delivery, and cross-client wakeup scheduling. Resolve confirmed issues before enabling shared-client write access.
+3. Harden temporary-file and backup creation, and test credential permissions.
+4. Pin release workflow dependencies and run automated dependency auditing in CI.
 
 ## Disclosure
 
