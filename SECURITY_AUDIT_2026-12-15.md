@@ -84,7 +84,7 @@ The updated lockfile reports zero vulnerability matches against the same databas
 
 The known malicious `arrayref` 0.3.10 release is described in [RUSTSEC-2026-0260](https://rustsec.org/advisories/RUSTSEC-2026-0260.html). The lockfile uses 0.3.9, which the advisory marks unaffected. The review found no confirmed backdoor. Advisory matching and targeted source inspection cannot establish the absence of unknown malicious code or verify every binary dependency.
 
-The remediation pins SHA-256 digests for the reviewed WebRTC release archives, checks downloaded archives and extracted cache contents, pins the Linux LLVM installer digest, and removes the network fetch from the flake tag script. WebRTC digests were compared with the upstream release metadata. Custom WebRTC directories remain explicitly trusted inputs. Other mutable GitHub Action references still warrant pinning and provenance controls.
+The remediation pins SHA-256 digests for the reviewed WebRTC release archives, checks downloaded archives and extracted cache contents, pins the Linux LLVM installer digest, and removes the network fetch from the flake tag script. WebRTC digests were compared with the upstream release metadata. Custom WebRTC directories remain explicitly trusted inputs. Only the pinned release profile is supported by the verified downloader; `LK_DEBUG_WEBRTC=true` requires a separately reviewed digest or a trusted custom directory. Other mutable GitHub Action references still warrant pinning and provenance controls.
 
 A read-only [dependency audit workflow](.github/workflows/security-audit.yml) runs on pull requests, main pushes and weekly. It verifies the pinned cargo-audit release before execution. The default audit fails on vulnerability matches and reports warnings separately.
 
@@ -97,7 +97,7 @@ A read-only [dependency audit workflow](.github/workflows/security-audit.yml) ru
 ## Verification
 
 - `cargo test -p mcp --lib --locked` passed 61 tests on Linux.
-- `cargo check -p chatsvc --locked` and four targeted CalDAV XML tests passed on Linux.
+- `cargo check -p chatsvc --locked`, four targeted CalDAV XML tests and all 537 chatsvc library tests passed on Linux.
 - Four flake script tests and three isolated WebRTC verification tests passed. A Linux release archive passed digest and extracted-cache verification. That full verification took about three minutes in the test environment.
 - The updated lockfile passed the vulnerability check against the same RustSec database. The remaining `glib` unsound warning and unmaintained warnings are described above.
 - A full desktop build, Windows ACL tests and end-to-end network-delivery tests were not run locally.
