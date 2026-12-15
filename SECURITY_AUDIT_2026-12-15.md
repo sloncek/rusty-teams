@@ -101,3 +101,7 @@ A read-only [dependency audit workflow](.github/workflows/security-audit.yml) ru
 - Four flake script tests and three isolated WebRTC verification tests passed. A Linux release archive passed digest and extracted-cache verification. That full verification took about three minutes in the test environment.
 - The updated lockfile passed the vulnerability check against the same RustSec database. The remaining `glib` unsound warning and unmaintained warnings are described above.
 - A full desktop build, Windows ACL tests and end-to-end network-delivery tests were not run locally.
+
+## Apple Silicon deployment
+
+The macOS CI job explicitly checks for an ARM64 runner and runs the MCP and chatsvc library tests alongside the app type check. The project targets macOS 14 or newer and pins the `mac-arm64-release` WebRTC archive. CI uses hosted Apple Silicon hardware and does not establish M6-specific runtime compatibility. Test microphone, camera, screen sharing, Keychain prompts and inherited filesystem ACLs on the intended Mac before relying on them. The MCP bearer token is stored in configuration and SQLite metadata, so keep those files private.

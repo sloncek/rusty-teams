@@ -1,6 +1,6 @@
 # Tests per README "Quick start": `cargo test`. Linux and Windows are the supported
-# targets (README "Status"); macOS runs no tests here (its Ctrl/Cmd bindings fail the
-# key tests), it only type-checks, so a break shows before a release tag.
+# targets (README "Status"); macOS checks the app and runs library tests on Apple
+# Silicon. App key tests are excluded because its Ctrl/Cmd bindings differ.
 name: Test
 
 # Tests gate pushes to main and pull requests; releases build from tags in build.yml.
@@ -83,7 +83,7 @@ jobs:
         run: cargo test --config "patch.crates-io.gpui-pre-windows.path=\"$GPUI_PRE_WINDOWS_PATCHED\""
 
   macos:
-    name: macOS check
+    name: macOS Apple Silicon check
     runs-on: macos-latest
     timeout-minutes: 90
     steps:
@@ -95,5 +95,13 @@ jobs:
         with:
           key: test
 
+      - name: Verify Apple Silicon runner
+        run: test "$(uname -m)" = arm64
+
+      - name: Test security-sensitive libraries
+        run: |
+          cargo test -p mcp --lib --locked
+          cargo test -p chatsvc --lib --locked
+
       - name: Check
-        run: cargo check -p app --all-targets
+        run: cargo check -p app --all-targets --locked
