@@ -11,6 +11,7 @@ mod host;
 mod http;
 mod launch;
 mod process;
+mod safari_transport;
 mod sign_in_choice;
 mod sign_in_ready;
 mod targets;

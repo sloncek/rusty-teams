@@ -457,6 +457,7 @@ app_menu:
 sign_out:
   title: "Sign out?"
   body: "%{app} restarts and removes this account from this device: the sign-in, cached chats, drafts and app settings. Your chats stay in Teams."
+  safari: "Safari shares its browser session with other apps. This removes Rusty Teams data; to end the Safari sign-in, sign out of Microsoft in Safari separately."
   in_call: "You are still in a call. Signing out hangs up."
   demo: "Signing out is not available in demo mode."
   custom_session: "Signing out is not available when the app runs with --database or --endpoint."
@@ -2621,6 +2622,8 @@ errors:
     delivery_failed: "delivery failed: %{error}"
     exited_with_code: "exited with code %{code}"
   browser:
+    safari_personal: "Personal Teams requires Chrome or Firefox until Safari can verify the personal account identity."
+    safari_named_account: "Safari shares its browser profile. Named accounts require Chrome or Firefox with an isolated profile."
     no_browser: "no browser on %{endpoint}"
     chrome_not_found: "chrome not found: %{error}"
     environment: "cannot read Windows environment: %{error}"

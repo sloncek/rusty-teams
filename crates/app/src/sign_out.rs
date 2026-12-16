@@ -75,6 +75,10 @@ pub fn confirm(state: &Entity<AppState>, window: &mut Window, cx: &mut App) {
     let state = crate::loaded_orgs::call_or_shown(cx).unwrap_or_else(|| state.clone());
     let app = [("app", app_base::APP_NAME)];
     let mut description = tr_with("sign_out.body", &app);
+    #[cfg(target_os = "macos")]
+    if browser::Config::detect().is_ok_and(|config| config.engine == browser::Engine::Safari) {
+        description = format!("{description}\n\n{}", tr("sign_out.safari"));
+    }
     if state.read(cx).in_call() {
         description = format!("{description}\n\n{}", tr("sign_out.in_call"));
     }

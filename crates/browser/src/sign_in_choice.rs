@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use crate::config::{
     Engine, FLATPAK_BROWSERS, LINUX_CHROME_NAMES, LINUX_FIREFOX_NAMES, MACOS_CHROME_APP_PATHS,
-    MACOS_FIREFOX_APP_PATHS, Platform, application_roots, flatpak_export_dirs,
+    MACOS_FIREFOX_APP_PATHS, MACOS_SAFARI_PATHS, Platform, application_roots, flatpak_export_dirs,
 };
 
 const CHOICE_FILE: &str = "rusty-teams-sign-in-browser";
@@ -113,17 +113,27 @@ pub(crate) fn installed_in(
     exists: &dyn Fn(&Path) -> bool,
 ) -> Vec<InstalledBrowser> {
     let found: Vec<(String, PathBuf)> = match platform {
-        Platform::Macos => MACOS_CHROME_APP_PATHS
-            .iter()
-            .chain(&MACOS_FIREFOX_APP_PATHS)
-            .filter_map(|relative| {
-                let path = application_roots(home)
-                    .map(|root| root.join(relative))
-                    .find(|path| exists(path))?;
-                let name = relative.split(".app/").next().unwrap_or(relative);
-                Some((name.to_owned(), path))
-            })
-            .collect(),
+        Platform::Macos => {
+            let mut found: Vec<_> = MACOS_CHROME_APP_PATHS
+                .iter()
+                .chain(&MACOS_FIREFOX_APP_PATHS)
+                .filter_map(|relative| {
+                    let path = application_roots(home)
+                        .map(|root| root.join(relative))
+                        .find(|path| exists(path))?;
+                    let name = relative.split(".app/").next().unwrap_or(relative);
+                    Some((name.to_owned(), path))
+                })
+                .collect();
+            if let Some(path) = MACOS_SAFARI_PATHS
+                .iter()
+                .map(PathBuf::from)
+                .find(|path| exists(path))
+            {
+                found.push(("Safari".into(), path));
+            }
+            found
+        }
         Platform::Linux => {
             let mut found = Vec::new();
             let mut seen = Vec::new();
@@ -162,7 +172,11 @@ pub(crate) fn installed_in(
             path,
         })
         .collect();
-    browsers.sort_by_key(|browser| browser.engine == Engine::Firefox);
+    browsers.sort_by_key(|browser| match browser.engine {
+        Engine::Chromium => 0,
+        Engine::Firefox => 1,
+        Engine::Safari => 2,
+    });
     browsers
 }
 
@@ -274,6 +288,18 @@ mod tests {
             [("Helium", Engine::Chromium), ("Zen", Engine::Firefox)]
         );
         assert_eq!(found[1].path, PathBuf::from(installed[0]));
+    }
+
+    #[test]
+    fn detects_safari_once_on_macos() {
+        let found = installed_in(Platform::Macos, None, &[], &OsString::new(), &|path| {
+            MACOS_SAFARI_PATHS
+                .iter()
+                .any(|known| path == Path::new(known))
+        });
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].engine, Engine::Safari);
+        assert_eq!(found[0].name, "Safari");
     }
 
     #[test]

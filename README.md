@@ -82,16 +82,17 @@ After each call, a pseudonymized call report is saved to the app data folder `ca
 | | Windows | Linux | macOS |
 |---|---|---|---|
 | Download | `.exe` (x64, ARM64) | `.tar.gz`, AppImage, deb, rpm, Arch package, Flatpak | `.app` (Apple Silicon, macOS 14+) |
-| Sign-in | Embedded WebView2 | Your browser, headless | Your browser, headless |
+| Sign-in | Embedded WebView2 | Your browser, headless | Your browser, headless or Safari |
 | Tray | Yes | StatusNotifierItem | Menu bar |
 | Updates | Download in the background, restart when idle | Asks, when installed under `~/.local`. Flatpak does not check | Opens the release page |
 
 <details>
 <summary><b>Sign-in on Linux and macOS</b></summary>
 
-- Uses your default browser if it is Chromium- or Firefox-based, else the first one installed: Chrome, Chromium, Edge, Brave, Helium, Vivaldi, Firefox, Zen, LibreWolf, Floorp.
+- Uses a supported default browser, else the first one installed: Chrome, Chromium, Edge, Brave, Helium, Vivaldi, Firefox, Zen, LibreWolf, Floorp, or Safari on macOS.
 - Settings > General > Teams session browser picks another one.
-- The browser runs headless with its own profile and only shows a window when Teams asks you to sign in.
+- Chromium and Firefox run headless with their own profile and show a window when Teams asks you to sign in. Safari uses a visible window in your regular Safari profile. Safari supports work and school Teams accounts. Personal Teams and named `--account` instances require Chromium or Firefox. Signing out of Rusty Teams leaves the Safari session intact.
+- For Safari, enable **Safari > Settings > Advanced > Show features for web developers**, then **Develop > Allow JavaScript from Apple Events** (the menu wording may vary by Safari version). Allow Rusty Teams to control Safari when macOS asks. This setting permits Apple Events JavaScript in Safari; enable it only if you trust local automation.
 - `--endpoint` connects to a Chrome you started yourself.
 - On macOS, if clicking Chrome in the Dock opens no window after Rusty Teams starts, quit both apps and run `open --env TEAMS_CHROME_FIRST=1 -a "Rusty Teams"`. For that run, Rusty Teams starts Google Chrome hidden before its own headless Chrome if Chrome is closed. This can restore personal tabs. The two profiles stay separate.
 
@@ -147,7 +148,7 @@ Rusty Teams signs you in through a hidden Teams web page and borrows that page's
 <details>
 <summary><b>Sign-in and tokens</b></summary>
 
-1. A hidden browser page loads Teams web with its own profile. On Windows this is WebView2, so single sign-on with the Windows account usually just works. On Linux, an identity broker on the session bus (Intune broker or Himmelblau) provides SSO, so device-based conditional access passes.
+1. A browser page loads Teams web. Chromium and Firefox use an app-owned profile; Safari uses the regular Safari profile in a dedicated visible window. On Windows this is WebView2, so single sign-on with the Windows account usually just works. On Linux, an identity broker on the session bus (Intune broker or Himmelblau) provides SSO, so device-based conditional access passes.
 2. If Teams asks for a login, the login window shows itself. Afterwards the page stays parked in the background.
 3. A small script (`crates/session/assets/fetch.js`) picks the matching token from the page's MSAL cache and refreshes it when needed.
 4. Rust sends the requests itself and keeps access tokens in memory only, never logged. The Microsoft session persists in the sign-in browser profile: its MSAL cache is on disk and its cache-key cookie is kept for 90 days (`crates/session/src/msal_key.rs`). `TEAMS_PAGE_FETCH=1` sends everything through the page instead.
