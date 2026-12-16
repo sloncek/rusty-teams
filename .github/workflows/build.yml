@@ -202,15 +202,53 @@ jobs:
         with:
           key: build
 
+      # Signing credentials are only loaded for version tags.
+      - name: Configure Apple signing
+        id: signing
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_CODESIGN_IDENTITY: ${{ vars.MACOS_CODESIGN_IDENTITY }}
+          MACOS_NOTARY_KEY_BASE64: ${{ secrets.MACOS_NOTARY_KEY_BASE64 }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+          MACOS_REQUIRE_SIGNING: ${{ vars.MACOS_REQUIRE_SIGNING }}
+        run: bash scripts/macos/setup-release-signing.sh
+
       # scripts/build-macos.sh builds the aarch64-apple-darwin binary and wraps
       # it in a .app with the icon (README "Quick start"); it needs Xcode CLT only.
       - name: Build
+        env:
+          MACOS_CODESIGN_IDENTITY: ${{ steps.signing.outputs.identity }}
+          MACOS_NOTARY_PROFILE: ${{ steps.signing.outputs.notary_profile }}
+          MACOS_KEYCHAIN_PATH: ${{ steps.signing.outputs.keychain }}
         run: scripts/build-macos.sh crates/app teams
+
+      - name: Package and verify DMG
+        env:
+          MACOS_CODESIGN_IDENTITY: ${{ steps.signing.outputs.identity }}
+          MACOS_NOTARY_PROFILE: ${{ steps.signing.outputs.notary_profile }}
+          MACOS_KEYCHAIN_PATH: ${{ steps.signing.outputs.keychain }}
+        run: |
+          release_dir=target/aarch64-apple-darwin/release
+          bash scripts/package-macos-dmg.sh "$release_dir/Rusty Teams.app" "$release_dir/teams-macos-arm64.dmg"
+          bash scripts/macos/verify-dmg.sh "$release_dir/teams-macos-arm64.dmg"
 
       - uses: actions/upload-artifact@v7
         with:
           name: teams-macos
-          path: target/aarch64-apple-darwin/release/teams-macos.zip
+          path: |
+            target/aarch64-apple-darwin/release/teams-macos.zip
+            target/aarch64-apple-darwin/release/teams-macos-arm64.dmg
+          if-no-files-found: error
+
+      - name: Remove temporary signing credentials
+        if: always()
+        run: |
+          keychain="$RUNNER_TEMP/rusty-teams-release.keychain-db"
+          if [[ -f "$keychain" ]]; then security delete-keychain "$keychain" || true; fi
+          rm -f "$RUNNER_TEMP/rusty-teams-certificate.p12" "$RUNNER_TEMP/rusty-teams-notary.p8"
 
   release:
     name: Release
@@ -297,6 +335,12 @@ jobs:
           take dist/teams-windows-amd64/teams.exe "release/rusty-teams-$ver-windows-amd64.exe" "windows-amd64"
           take dist/teams-windows-arm64/teams.exe "release/rusty-teams-$ver-windows-arm64.exe" "windows-arm64"
           take dist/teams-macos/teams-macos.zip "release/rusty-teams-$ver-macos-arm64.zip" "macos"
+          take dist/teams-macos/teams-macos-arm64.dmg "release/rusty-teams-$ver-macos-arm64.dmg" "macos-dmg"
+          if [[ -f "release/rusty-teams-$ver-macos-arm64.dmg" ]]; then
+            echo 'macos_dmg=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'macos_dmg=false' >> "$GITHUB_OUTPUT"
+          fi
           shopt -s nullglob
           packages=(dist/teams-linux-packages/*)
           if (( ${#packages[@]} )); then
@@ -355,7 +399,7 @@ jobs:
           done
 
       - uses: softprops/action-gh-release@v3
-        if: steps.package.outputs.publish == 'true'
+        if: steps.package.outputs.publish == 'true' && steps.package.outputs.macos_dmg == 'true'
         with:
           files: release/*
           body_path: ${{ runner.temp }}/notes.md
@@ -364,5 +408,5 @@ jobs:
       - name: Fail when an asset is missing
         if: always() && !cancelled() && steps.package.outputs.complete != 'true'
         run: |
-          echo "Published the assets that were built. Still missing: ${{ steps.package.outputs.missing }}"
+          echo "Release assets missing: ${{ steps.package.outputs.missing }}"
           exit 1

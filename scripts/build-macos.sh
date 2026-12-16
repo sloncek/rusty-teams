@@ -7,6 +7,7 @@
 # Optional signing / notarization when Apple credentials are present:
 #   MACOS_CODESIGN_IDENTITY   e.g. "Developer ID Application: …"
 #   MACOS_NOTARY_PROFILE      notarytool keychain profile (from `xcrun notarytool store-credentials`)
+#   MACOS_KEYCHAIN_PATH       optional keychain containing the identity and profile
 # Without those env vars the .app is ad-hoc signed (fine for local / internal RC).
 #
 # Usage: scripts/build-macos.sh [crate-dir, default crates/app] [binary-or-example-name, default: the crate's only binary]
@@ -140,13 +141,21 @@ iconutil -c icns "$iconset" -o "$app/Contents/Resources/icon.icns"
 # otherwise ad-hoc sign the bundle so the CodeDirectory is bound to Info.plist
 # (CFBundleIdentifier) instead of leaving the arm64 binary linker-signed (which
 # breaks TCC matching on Apple Silicon).
+sign_with_identity() {
+  if [ -n "${MACOS_KEYCHAIN_PATH:-}" ]; then
+    codesign --keychain "$MACOS_KEYCHAIN_PATH" "$@"
+  else
+    codesign "$@"
+  fi
+}
+
 if [ -n "${MACOS_CODESIGN_IDENTITY:-}" ]; then
   echo "codesign with $MACOS_CODESIGN_IDENTITY"
-  codesign --force --options runtime --timestamp \
+  sign_with_identity --force --options runtime --timestamp \
     --entitlements "$entitlements" \
     --sign "$MACOS_CODESIGN_IDENTITY" \
     "$app/Contents/MacOS/$binary"
-  codesign --force --options runtime --timestamp \
+  sign_with_identity --force --options runtime --timestamp \
     --entitlements "$entitlements" \
     --sign "$MACOS_CODESIGN_IDENTITY" \
     "$app"
@@ -162,9 +171,13 @@ ditto -c -k --keepParent "$app" "$outputDirectory/teams-macos.zip"
 
 if [ -n "${MACOS_CODESIGN_IDENTITY:-}" ] && [ -n "${MACOS_NOTARY_PROFILE:-}" ]; then
   echo "notarize with profile $MACOS_NOTARY_PROFILE"
-  xcrun notarytool submit "$outputDirectory/teams-macos.zip" \
-    --keychain-profile "$MACOS_NOTARY_PROFILE" \
-    --wait
+  if [ -n "${MACOS_KEYCHAIN_PATH:-}" ]; then
+    xcrun notarytool submit "$outputDirectory/teams-macos.zip" \
+      --keychain-profile "$MACOS_NOTARY_PROFILE" --keychain "$MACOS_KEYCHAIN_PATH" --wait
+  else
+    xcrun notarytool submit "$outputDirectory/teams-macos.zip" \
+      --keychain-profile "$MACOS_NOTARY_PROFILE" --wait
+  fi
   xcrun stapler staple "$app"
   # Re-zip after staple so the published .app zip carries the ticket.
   ditto -c -k --keepParent "$app" "$outputDirectory/teams-macos.zip"
