@@ -1,6 +1,6 @@
 """Checks whether a pull request is ready for review (CONTRIBUTING.md, "When a PR is ready for review").
 
-Run by .github/workflows/pr-gate.yml under pull_request_target: it reads the PR as data
+Run by .github/workflows/pr-gate.yml from trusted base-branch code: it reads the PR as data
 through the API and never checks out or runs code from the PR.
 
 Locally, before a PR leaves draft: `python3 .github/scripts/pr_gate.py --dry-run <number>`.
@@ -333,7 +333,7 @@ def run_gate(github: GitHub, number: int, enforce: bool) -> bool:
 def rerun_failed_gate(github: GitHub, raw: dict) -> None:
     """A sweep or an issue label passes the PR, but the red check sits on the head commit's own run: run that again."""
     sha = urllib.parse.quote(raw["head"]["sha"])
-    runs = github.request("GET", f"/actions/workflows/{GATE_WORKFLOW}/runs?head_sha={sha}&event=pull_request_target&per_page=20")
+    runs = github.request("GET", f"/actions/workflows/{GATE_WORKFLOW}/runs?head_sha={sha}&event=pull_request&per_page=20")
     latest = max((runs or {}).get("workflow_runs", []), key=lambda run: run["created_at"], default=None)
     if latest and latest.get("conclusion") == "failure":
         github.request("POST", f"/actions/runs/{latest['id']}/rerun")
