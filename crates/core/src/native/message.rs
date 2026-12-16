@@ -4,8 +4,9 @@ use chrono::{DateTime, Utc};
 use graph::Message;
 use serde_json::{Value, json};
 
-use super::markup::graph_body;
+use super::markup::{QuotedMessage, graph_body};
 use crate::forwarded::FORWARDED_CONTENT_TYPE;
+use crate::markdown::escape_html;
 use chatsvc::graph_events::{event_detail, is_event, user_id};
 
 const BOT_PREFIX: &str = "28:";
@@ -76,11 +77,7 @@ pub(crate) fn graph_message_json(conversation_id: &str, native: &Value) -> Optio
         json!({
             "id": quote.message_id,
             "contentType": "messageReference",
-            "content": json!({
-                "messageId": quote.message_id,
-                "messagePreview": quote.preview,
-                "messageSender": quote.sender_mri.as_deref().map(|mri| json!({"user": {"id": user_id(mri), "displayName": quote.sender_name}})),
-            }).to_string(),
+            "content": quote.reference_content(),
         })
     }));
     attachments.extend(
@@ -98,7 +95,10 @@ pub(crate) fn graph_message_json(conversation_id: &str, native: &Value) -> Optio
         let Some(attachment_id) = marker["id"].as_str() else {
             continue;
         };
-        let tag = format!("<attachment id=\"{attachment_id}\"></attachment>");
+        let tag = format!(
+            "<attachment id=\"{}\"></attachment>",
+            escape_html(attachment_id)
+        );
         if !html.contains(&tag) {
             html.push_str(&tag);
         }
@@ -110,6 +110,22 @@ pub(crate) fn graph_message_json(conversation_id: &str, native: &Value) -> Optio
     message["mentions"] = mentions(properties, &body.mention_texts);
     message["attachments"] = Value::Array(attachments);
     Some(message)
+}
+
+impl QuotedMessage {
+    pub(crate) fn reference_content(&self) -> String {
+        let mri = self.sender_mri.as_deref();
+        let identity = json!({"id": mri, "displayName": self.sender_name});
+        let sender = if mri.is_some_and(|id| id.starts_with(BOT_PREFIX)) {
+            json!({"application":identity})
+        } else if mri.is_some() || self.sender_name.is_some() {
+            json!({"user":identity})
+        } else {
+            Value::Null
+        };
+        json!({"messageId":self.message_id, "messagePreview":self.preview, "messageSender":sender})
+            .to_string()
+    }
 }
 
 fn is_user_message(message_type: &str) -> bool {
@@ -401,6 +417,23 @@ mod tests {
                 Some(crate::stored::GroupMentionKind::Team),
                 Some(crate::stored::GroupMentionKind::Channel)
             ]
+        );
+    }
+
+    #[test]
+    fn reply_ids_cannot_inject_html_into_attachment_markers() {
+        let message = native(
+            "RichText/Html",
+            r#"<blockquote itemtype="http://schema.skype.com/Reply" itemid="42&quot;&gt;&lt;img src=&quot;https://attacker.example/p&quot;&gt;"><p itemprop="preview">old</p></blockquote><p>new</p>"#,
+            json!({}),
+        );
+        let graph = graph_message(CHAT, &message).unwrap();
+        let html = graph.body.unwrap().content.unwrap();
+        assert!(!html.contains("<img"));
+        assert!(html.contains("&quot;&gt;&lt;img"));
+        assert_eq!(
+            graph.attachments[0].id.as_deref(),
+            Some(r#"42"><img src="https://attacker.example/p">"#)
         );
     }
 

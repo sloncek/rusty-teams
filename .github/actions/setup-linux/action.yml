@@ -18,6 +18,15 @@ runs:
         # (bindgen wants libclang), xkbcommon and fontconfig for GPUI
         # (font lookup via yeslogic-fontconfig-sys),
         # libva enables the hardware video codecs of webrtc-sys.
+        # Hosted runners may include unrelated Microsoft repositories that return 403.
+        # Disable only those source files on GitHub-hosted CI; this build does not use them.
+        if [[ "${GITHUB_ACTIONS:-}" == "true" && "${RUNNER_ENVIRONMENT:-}" == "github-hosted" ]]; then
+          for source in /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/azure-cli.list /etc/apt/sources.list.d/azure-cli.sources /etc/apt/sources.list.d/microsoft-prod.sources; do
+            if [[ -f "$source" ]] && grep -qE "https?://packages\.microsoft\.com/" "$source"; then
+              sudo mv "$source" "$RUNNER_TEMP/$(basename "$source").disabled"
+            fi
+          done
+        fi
         sudo apt-get update
         sudo apt-get install --no-install-recommends -y \
           clang mold pkg-config libclang-dev \
@@ -29,7 +38,7 @@ runs:
         # apt.llvm.org's llvm.sh adds their apt repo and installs clang-21 (lld-21
         # and friends alongside). The distro clang above stays: it carries
         # libclang-dev, which bindgen loads for nokhwa, and mold is the linker.
-        curl -fsSL https://apt.llvm.org/llvm.sh -o "$RUNNER_TEMP/llvm.sh"
+        curl -fsSL --retry 3 https://apt.llvm.org/llvm.sh -o "$RUNNER_TEMP/llvm.sh"
         # Fail closed if the upstream installer changes. Update this digest after review.
         echo "03878e08f47b66cc95bc4b544b0db3c6d9ce8d60e6cf2492ae357984330a9eae  $RUNNER_TEMP/llvm.sh" | sha256sum -c -
         sudo bash "$RUNNER_TEMP/llvm.sh" 21

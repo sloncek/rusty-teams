@@ -1,0 +1,44 @@
+name: macOS DMG check
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/build.yml'
+      - '.github/workflows/macos-dmg-check.yml'
+      - 'scripts/build-macos.sh'
+      - 'scripts/package-macos-dmg.sh'
+      - 'scripts/macos/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-dmg-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-dmg-check
+      - name: Verify Apple Silicon
+        run: test "$(uname -m)" = arm64
+      - name: Build and verify ad-hoc DMG
+        run: |
+          scripts/build-macos.sh crates/app teams
+          release_dir=target/aarch64-apple-darwin/release
+          bash scripts/package-macos-dmg.sh "$release_dir/Rusty Teams.app" "$release_dir/teams-macos-arm64.dmg"
+          bash scripts/macos/verify-dmg.sh "$release_dir/teams-macos-arm64.dmg"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: teams-macos-arm64-dmg-check
+          path: target/aarch64-apple-darwin/release/teams-macos-arm64.dmg
+          if-no-files-found: error

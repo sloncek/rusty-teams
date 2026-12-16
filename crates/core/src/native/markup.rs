@@ -2,11 +2,13 @@ use std::collections::HashMap;
 
 pub(crate) use chatsvc::graph_events::{attribute, unescape};
 
+use crate::markdown::escape_html;
+use crate::stored::is_reply_itemtype;
+
 const MENTION_ITEMTYPE: &str = "schema.skype.com/Mention";
 const INPUT_EXTENSION_ITEMTYPE: &str = "schema.skype.com/InputExtension";
 const FORWARD_ITEMTYPE: &str = "schema.skype.com/Forward";
 const EMOTICON_CLASS: &str = "animated-emoticon";
-const REPLY_ITEMTYPE: &str = "schema.skype.com/Reply";
 
 /// A chat service body in the shape Graph serves it: `<at>` mentions and `<attachment>` markers.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -54,9 +56,10 @@ pub(crate) fn graph_body(content: &str, forward_ids: &[String]) -> GraphBody {
         match rewrite {
             Rewrite::Mention => {
                 let text = plain_text(inner);
-                body.mention_texts.insert(item_id.to_owned(), text);
+                let id = unescape(item_id);
+                body.mention_texts.insert(id.clone(), text);
                 body.html
-                    .push_str(&format!("<at id=\"{item_id}\">{inner}</at>"));
+                    .push_str(&format!("<at id=\"{}\">{inner}</at>", escape_html(&id)));
             }
             Rewrite::Emoticon => match emoji_tag(inner) {
                 Some(tag) => body.html.push_str(&tag),
@@ -67,19 +70,23 @@ pub(crate) fn graph_body(content: &str, forward_ids: &[String]) -> GraphBody {
                 None => body.html.push_str(&rest[..rest.len() - after.len()]),
             },
             Rewrite::Reply if !item_id.is_empty() => {
-                body.html
-                    .push_str(&format!("<attachment id=\"{item_id}\"></attachment>"));
+                body.html.push_str(&format!(
+                    "<attachment id=\"{}\"></attachment>",
+                    escape_html(&unescape(item_id))
+                ));
                 body.quotes.push(quoted_message(item_id, inner));
             }
             Rewrite::Reply => body.html.push_str(&rest[..rest.len() - after.len()]),
-            Rewrite::Card => body
-                .html
-                .push_str(&format!("<attachment id=\"{item_id}\"></attachment>")),
+            Rewrite::Card => body.html.push_str(&format!(
+                "<attachment id=\"{}\"></attachment>",
+                escape_html(&unescape(item_id))
+            )),
             Rewrite::Forward => {
                 match forward_ids.get(body.forwards.len()) {
-                    Some(id) => body
-                        .html
-                        .push_str(&format!("<attachment id=\"{id}\"></attachment>")),
+                    Some(id) => body.html.push_str(&format!(
+                        "<attachment id=\"{}\"></attachment>",
+                        escape_html(id)
+                    )),
                     None => body.html.push_str(&rest[..rest.len() - after.len()]),
                 }
                 body.forwards.push(inner.to_owned());
@@ -109,7 +116,7 @@ impl Rewrite {
             "ss" => Some(Rewrite::SkypeEmoticon),
             "span" if itemtype.contains(INPUT_EXTENSION_ITEMTYPE) => Some(Rewrite::Card),
             "blockquote" if itemtype.contains(FORWARD_ITEMTYPE) => Some(Rewrite::Forward),
-            "blockquote" if itemtype.contains(REPLY_ITEMTYPE) => Some(Rewrite::Reply),
+            "blockquote" if is_reply_itemtype(itemtype) => Some(Rewrite::Reply),
             _ => None,
         }
     }
@@ -167,26 +174,58 @@ impl<'a> Element<'a> {
     }
 }
 
+/// Each leading Teams reply and the body remaining after it.
+pub(crate) fn inline_quotes(
+    mut html: &str,
+) -> impl Iterator<Item = (&str, QuotedMessage, Option<i64>)> {
+    std::iter::from_fn(move || {
+        html.strip_prefix('<')?;
+        let element = Element::open_at(html)?;
+        if element.name != "blockquote"
+            || !attribute(element.tag, "itemtype").is_some_and(is_reply_itemtype)
+        {
+            return None;
+        }
+        let id = attribute(element.tag, "itemid").filter(|id| !id.is_empty())?;
+        let (inner, rest) = element.inner_and_rest(html)?;
+        html = rest;
+        let time = quote_property(inner, "time")
+            .and_then(|(tag, _)| attribute(tag, "itemid"))
+            .and_then(|time| time.parse().ok());
+        Some((rest, quoted_message(id, inner), time))
+    })
+}
+
+fn quote_property<'a>(inner: &'a str, name: &str) -> Option<(&'a str, &'a str)> {
+    let mut rest = inner;
+    while let Some(open) = rest.find('<') {
+        let candidate = &rest[open..];
+        let Some(element) = Element::open_at(candidate) else {
+            rest = &candidate[1..];
+            continue;
+        };
+        if attribute(element.tag, "itemprop") == Some(name)
+            && let Some((content, _)) = element.inner_and_rest(candidate)
+        {
+            return Some((element.tag, content));
+        }
+        rest = &candidate[element.tag.len()..];
+    }
+    None
+}
+
 fn quoted_message(message_id: &str, inner: &str) -> QuotedMessage {
-    let property = |name: &str| -> Option<(&str, &str)> {
-        let marker = format!("itemprop=\"{name}\"");
-        let at = inner.find(&marker)?;
-        let tag_start = inner[..at].rfind('<')?;
-        let element = Element::open_at(&inner[tag_start..])?;
-        let (content, _) = element.inner_and_rest(&inner[tag_start..])?;
-        Some((element.tag, content))
-    };
-    let sender = property("mri");
+    let sender = quote_property(inner, "mri");
     QuotedMessage {
-        message_id: message_id.to_owned(),
+        message_id: unescape(message_id),
         sender_mri: sender
             .and_then(|(tag, _)| attribute(tag, "itemid"))
             .filter(|mri| !mri.is_empty())
-            .map(str::to_owned),
+            .map(unescape),
         sender_name: sender
             .map(|(_, content)| plain_text(content))
             .filter(|name| !name.is_empty()),
-        preview: property("preview")
+        preview: quote_property(inner, "preview")
             .map(|(_, content)| plain_text(content))
             .unwrap_or_default(),
     }
@@ -257,6 +296,26 @@ pub(crate) fn plain_text(html: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reply_itemtype_must_be_a_complete_token() {
+        let lookalike = r#"<blockquote itemtype="http://evil.test/schema.skype.com/Reply" itemid="1"></blockquote>"#;
+        assert!(inline_quotes(lookalike).next().is_none());
+        assert!(graph_body(lookalike, &[]).quotes.is_empty());
+        let reply = r#"<blockquote itemtype="other https://schema.skype.com/Reply" itemid="1"></blockquote>"#;
+        assert_eq!(inline_quotes(reply).count(), 1);
+    }
+
+    #[test]
+    fn quote_property_ignores_literal_itemprop_in_sender_text() {
+        let html = r#"<blockquote itemtype="http://schema.skype.com/Reply" itemid="42"><strong itemprop="mri">Ann itemprop="preview"</strong><p itemprop="preview">real preview</p></blockquote>"#;
+        let (_, quote, _) = inline_quotes(html).next().unwrap();
+        assert_eq!(
+            quote.sender_name.as_deref(),
+            Some("Ann itemprop=\"preview\"")
+        );
+        assert_eq!(quote.preview, "real preview");
+    }
 
     #[test]
     fn mention_spans_become_at_tags() {
