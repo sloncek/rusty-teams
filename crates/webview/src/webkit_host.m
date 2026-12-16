@@ -58,6 +58,15 @@ static BOOL identityURL(NSURL *url) {
         _popups = [NSMutableArray array];
         WKWebViewConfiguration *config = [WKWebViewConfiguration new];
         config.websiteDataStore = store;
+        // WKWebView omits Safari's version tokens by default. Teams uses them
+        // when choosing its WebKit-compatible browser path.
+        NSBundle *safari = [NSBundle bundleWithPath:@"/Applications/Safari.app"];
+        NSString *version = [safari objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+        if (!version.length) {
+            NSOperatingSystemVersion os = NSProcessInfo.processInfo.operatingSystemVersion;
+            version = [NSString stringWithFormat:@"%ld.%ld", (long)os.majorVersion, (long)os.minorVersion];
+        }
+        config.applicationNameForUserAgent = [NSString stringWithFormat:@"Version/%@ Safari/605.1.15", version];
         [config.userContentController addScriptMessageHandler:self name:@"rustyTeams"];
         _view = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 1100, 800) configuration:config];
         _view.navigationDelegate = self;
@@ -371,17 +380,16 @@ int rusty_teams_webkit_remove(const char *identifier) {
             NSUUID *uuid = [[NSUUID alloc] initWithUUIDString:[NSString stringWithUTF8String:identifier]];
             if (!uuid) return 1;
             [NSApplication sharedApplication];
-            __block BOOL done = NO;
-            __block int status = 1;
+            [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+            // Initialize WebKit's UI process before calling the store removal API.
+            static WKWebView *bootstrap;
+            bootstrap = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:[WKWebViewConfiguration new]];
             [WKWebsiteDataStore removeDataStoreForIdentifier:uuid completionHandler:^(NSError *error) {
-                status = error ? 1 : 0;
-                done = YES;
+                exit(error ? 1 : 0);
             }];
-            NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:30];
-            while (!done && deadline.timeIntervalSinceNow > 0) {
-                [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
-            }
-            return status;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ exit(1); });
+            [NSApp run];
+            return 1;
         }
         return 1;
     }
