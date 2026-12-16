@@ -122,6 +122,7 @@ pub use card_widgets::{
     LabelPosition, RingSize,
 };
 pub use card_width::{TargetWidth, WidthClass};
+pub use chat_send::{image_file_name, with_ams_images};
 pub use chat_settings_sync::{store_chat_settings, stored_chat_settings};
 pub use chatsvc::compose_copilot::{Adjustment as ComposeAdjustment, ComposeAction};
 pub use chatsvc::substrate_search;
@@ -150,9 +151,9 @@ pub use default_reactions::{
 };
 pub use download::LibraryFile;
 pub use draft::{
-    CODE_HEADER_MARK, Draft, DraftLine, Edit, FormatState, INDENT_PIXELS, LineKind, MAX_DEPTH,
-    MAX_INDENT, Mark, MarkKind, OBJECT_MARK, PastedHtml, RULE_MARK, SizeStep, TypingStyle,
-    changed_span, has_markdown, link_url, map_offset, reverse_edits,
+    CODE_HEADER_MARK, CUSTOM_EMOJI_MARK, Draft, DraftLine, Edit, FormatState, INDENT_PIXELS,
+    LineKind, MAX_DEPTH, MAX_INDENT, Mark, MarkKind, OBJECT_MARK, PastedHtml, RULE_MARK, SizeStep,
+    TypingStyle, changed_span, has_markdown, link_url, map_offset, reverse_edits,
 };
 pub use emoticon_tags::{EmoticonTag, emoticon_tags};
 pub use engine::{Delta, Me, SidebarSummary, SyncConfig, SyncEngine};
