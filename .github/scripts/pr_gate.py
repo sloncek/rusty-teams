@@ -1,7 +1,7 @@
 """Checks whether a pull request is ready for review (CONTRIBUTING.md, "When a PR is ready for review").
 
-Run by .github/workflows/pr-gate.yml from trusted base-branch code: it reads the PR as data
-through the API and never checks out or runs code from the PR.
+The read-only PR workflow evaluates metadata using this script. Privileged
+label and comment automation runs the default-branch copy of this script.
 
 Locally, before a PR leaves draft: `python3 .github/scripts/pr_gate.py --dry-run <number>`.
 It prints what is missing and changes nothing on GitHub.
@@ -308,8 +308,11 @@ def convert_to_draft(github: GitHub, node_id: str) -> None:
         print(f"::warning::could not convert to draft: {error}")
 
 
-def run_gate(github: GitHub, number: int, enforce: bool) -> bool:
+def run_gate(github: GitHub, number: int, enforce: bool, expected_sha: str | None = None) -> bool:
     raw, pull_request = load_pull_request(github, number)
+    if expected_sha is not None and (raw.get("head") or {}).get("sha") != expected_sha:
+        print(f"#{number}: head changed, skipping stale workflow run")
+        return True
     if raw["state"] != "open":
         return True
     if is_exempt(raw, pull_request.labels):
@@ -374,27 +377,32 @@ def handle_workflow_run(github: GitHub, event: dict, repository: str) -> int:
     sha = run.get("head_sha", "")
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise ValueError("Invalid workflow head SHA")
-    associated = {item["number"] for item in run.get("pull_requests", []) if "number" in item}
+    associated = {item["number"] for item in (run.get("pull_requests") or []) if "number" in item}
     head_repo = (run.get("head_repository") or {}).get("full_name", "")
     head_branch = run.get("head_branch", "")
-    if not associated and (not head_repo or not head_branch):
+    if associated:
+        pulls = (github.request("GET", f"/pulls/{number}") for number in sorted(associated))
+    elif head_repo and head_branch and "/" in head_repo:
+        # Fork workflow runs may omit pull_requests. Query open PRs by head
+        # because the commit endpoint can omit open PRs on the default branch.
+        owner = head_repo.split("/", 1)[0]
+        query = urllib.parse.urlencode({"state": "open", "head": f"{owner}:{head_branch}"})
+        pulls = github.paged(f"/pulls?{query}")
+    else:
         print("::warning::Workflow run has no identifiable pull request")
         return 0
     failed = False
-    for raw in github.paged(f"/commits/{sha}/pulls"):
+    for raw in pulls:
         base = raw.get("base") or {}
         head = raw.get("head") or {}
         base_repo = (base.get("repo") or {}).get("full_name", "")
         if raw.get("state") != "open" or head.get("sha") != sha or base_repo.lower() != repository.lower():
             continue
-        if associated and raw["number"] not in associated:
-            continue
-        if not associated and (
-            (head.get("repo") or {}).get("full_name", "").lower() != head_repo.lower()
-            or head.get("ref") != head_branch
+        if (head_repo and (head.get("repo") or {}).get("full_name", "").lower() != head_repo.lower()) or (
+            head_branch and head.get("ref") != head_branch
         ):
             continue
-        if not run_gate(github, raw["number"], enforce=True):
+        if not run_gate(github, raw["number"], enforce=True, expected_sha=sha):
             failed = True
     return 1 if failed else 0
 
