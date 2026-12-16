@@ -340,6 +340,19 @@ def rerun_failed_gate(github: GitHub, raw: dict) -> None:
         print(f"#{raw['number']}: re-ran the failed gate run {latest['id']}")
 
 
+def ci_read_only(github: GitHub, number: int) -> int:
+    """Evaluate the same readiness rules without writing labels or comments."""
+    raw, pull_request = load_pull_request(github, number)
+    if raw["state"] != "open" or is_exempt(raw, pull_request.labels) or raw.get("draft"):
+        print(f"#{number}: gate skipped for closed, exempt or draft PR")
+        return 0
+    missing = check(pull_request)
+    print(f"#{number}: {'not ready' if missing else 'ready for review'}")
+    for item in missing:
+        print(f"  - {item}")
+    return 1 if missing else 0
+
+
 def dry_run(github: GitHub, number: int) -> int:
     _, pull_request = load_pull_request(github, number)
     missing = check(pull_request)
@@ -356,11 +369,11 @@ def main() -> int:
     repository = os.environ.get("GITHUB_REPOSITORY") or DEFAULT_REPOSITORY
     github = GitHub(repository, os.environ.get("GITHUB_TOKEN", ""))
     if len(sys.argv) > 1:
-        number_argument = re.search(r"(\d+)$", sys.argv[2]) if len(sys.argv) == 3 and sys.argv[1] == "--dry-run" else None
+        number_argument = re.search(r"(\d+)$", sys.argv[2]) if len(sys.argv) == 3 and sys.argv[1] in ("--dry-run", "--ci-read-only") else None
         if not number_argument:
-            print("usage: python3 .github/scripts/pr_gate.py --dry-run <PR number or URL>", file=sys.stderr)
+            print("usage: python3 .github/scripts/pr_gate.py [--dry-run | --ci-read-only] <PR number or URL>", file=sys.stderr)
             return 2
-        return dry_run(github, int(number_argument.group(1)))
+        return (ci_read_only if sys.argv[1] == "--ci-read-only" else dry_run)(github, int(number_argument.group(1)))
     if os.environ.get("GITHUB_ACTIONS") != "true":
         print("Writes to GitHub only run in CI. Locally use --dry-run <PR number>.", file=sys.stderr)
         return 2
