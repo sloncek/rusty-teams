@@ -9,6 +9,7 @@ name: Build
 # nightly.yml starts it with workflow_dispatch on a nightly tag.
 on:
   push:
+    branches: ['release/multiplatform-webkit']
     tags: ['*']
   workflow_dispatch:
 
@@ -260,7 +261,7 @@ jobs:
     needs: [linux, windows, windows-arm, macos]
     # A failed platform must not hide the artifacts the other jobs already uploaded.
     # The job stays red afterwards when an expected asset is missing.
-    if: always() && !cancelled() && startsWith(github.ref, 'refs/tags/v')
+    if: always() && !cancelled() && (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/release/multiplatform-webkit')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -277,7 +278,7 @@ jobs:
       # Format and rules in .github/scripts/release_notes.sh.
       - name: Release notes
         env:
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ github.ref == 'refs/heads/release/multiplatform-webkit' && 'v0.10.2-fork.1' || github.ref_name }}
           GITHUB_TOKEN: ${{ github.token }}
           GIT_CLIFF_VERSION: 2.14.2
           GIT_CLIFF_SHA256: 24f397c733add5390fdceee3a2088588ab0d5f944ce00d34cb7029b888cf2db4
@@ -299,7 +300,7 @@ jobs:
       - name: Package
         id: package
         env:
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ github.ref == 'refs/heads/release/multiplatform-webkit' && 'v0.10.2-fork.1' || github.ref_name }}
         run: |
           set -euo pipefail
           ver="${TAG#v}"
@@ -388,12 +389,35 @@ jobs:
             openssl pkeyutl -verify -pubin -inkey "$public" -rawin -in "$binary" -sigfile "$signature"
           done
 
+      - name: Checksums and fork release notes
+        if: steps.package.outputs.publish == 'true'
+        env:
+          FORK_RELEASE: ${{ github.ref == 'refs/heads/release/multiplatform-webkit' }}
+        run: |
+          set -euo pipefail
+          (cd release && sha256sum * > SHA256SUMS)
+          if [[ "$FORK_RELEASE" == true ]]; then
+            cat > "$RUNNER_TEMP/notes.md" <<'NOTES'
+          Rusty Teams fork 0.10.2
+
+          Based on [danieldaeschle/rusty-teams](https://github.com/danieldaeschle/rusty-teams).
+          This fork adds macOS WKWebView work-account sign-in, profile handling,
+          security and CI hardening, and Apple Silicon DMG packaging.
+
+          Download the package for your OS and architecture. Verify it against
+          SHA256SUMS. The macOS DMG may be ad-hoc signed and is not notarized
+          unless explicitly stated in the build output.
+          NOTES
+          fi
+
       - uses: softprops/action-gh-release@v3
-        if: steps.package.outputs.publish == 'true' && steps.package.outputs.macos_dmg == 'true'
+        if: steps.package.outputs.publish == 'true' && steps.package.outputs.macos_dmg == 'true' && (github.ref != 'refs/heads/release/multiplatform-webkit' || steps.package.outputs.complete == 'true')
         with:
+          tag_name: ${{ github.ref == 'refs/heads/release/multiplatform-webkit' && 'v0.10.2-fork.1' || github.ref_name }}
+          target_commitish: ${{ github.sha }}
           files: release/*
           body_path: ${{ runner.temp }}/notes.md
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          prerelease: ${{ github.ref == 'refs/heads/release/multiplatform-webkit' || contains(github.ref_name, '-') }}
 
       - name: Fail when an asset is missing
         if: always() && !cancelled() && steps.package.outputs.complete != 'true'
