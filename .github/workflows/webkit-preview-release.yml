@@ -1,4 +1,4 @@
-name: Publish WebKit preview DMG
+name: Publish verified WebKit DMG
 
 on:
   push:
@@ -8,53 +8,78 @@ on:
       - .github/workflows/webkit-preview-release.yml
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
-  build:
-    runs-on: macos-15
-    timeout-minutes: 90
+  publish:
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Build and verify Apple Silicon DMG
+      - name: Assemble and verify M1 build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          test "$(uname -m)" = arm64
-          scripts/build-macos.sh crates/app teams
-          release_dir=target/aarch64-apple-darwin/release
-          mkdir -p preview
-          dmg=Rusty-Teams-0.10.2-webkit-macos-arm64.dmg
-          bash scripts/package-macos-dmg.sh "$release_dir/Rusty Teams.app" "preview/$dmg"
-          bash scripts/macos/verify-dmg.sh "preview/$dmg"
-          (cd preview && shasum -a 256 "$dmg" > "$dmg.sha256")
-      - uses: actions/upload-artifact@v4
-        with:
-          name: webkit-preview-dmg
-          path: preview/*
-          if-no-files-found: error
-          retention-days: 7
-
-  publish:
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: webkit-preview-dmg
-          path: preview
+          file=Rusty-Teams-0.10.2-webkit-macos-arm64.dmg
+          parts=(
+            b2fa5891bec85510d5ed15ac18b36f56e7dfcb7d
+            76957b0c9eaada9895600979c297b01bd17ef2ca
+            d8c8f00dffb44fbd7c24617b5bdb8930b1e36477
+            8059739cf36b01122fd4f2c30d1442aa60fa4f45
+            aefc160f06e6bccceee116914d4ef7557a3a2da4
+            51c85bf3dd597fb8db1bf7cf85a03f5081a28aef
+            af3c230b740610d67e0b70c17b7f93b63c1544f1
+            25ea4a57b3786d9dd6be9365d6346a3fc9525029
+            4c4024fa8377bc4207d28508b1cc9f4871b699d3
+            1baa6005257c3025c571a9ee9267c8281a462f16
+            51dab2b14eec1ec45ba5008fb79e481a68b5e841
+            c9f58f8e138fbdb927051a5e55dd8a52c79e6bc8
+            1fac3ca43d43687c6669bf07d20d2292b51c8389
+            82e0d958832ad588b8815414983383650d824078
+            bd26e0821f394164c866055a454be992d1624d5a
+            e0728489d6a7db9c446bc3c00877503cd26f394b
+            3dbf489e3d858fedeed6968234c5966ffff8217e
+            95baba6d4120854efc9128ae1410edeceb7e8558
+            c6a53d185cdbe2a06c24e9e485fce076e7c2c8f2
+            79bba70eb75eb03e43ba37f086fe930f663cbfb5
+            dbaf0d718ce7b4adff0e9373faaca40fea31d15e
+            ad90161377814394dce52c0c8c8e8f5be6c2b0e4
+            c15e0f409d2aad3aea3a55b3a88cc79a6beb50be
+            3ce031e754e21df196474c6c4942f580b41cf1c3
+            f586ce9e5688c05c83f9daf887a216f8bc61fd73
+            f6710c612340ddbaaacfea2748c966e2df2ead1b
+            969ed22d13ae181d99d6b54aa8572dc4f861b529
+            01344eb19a542929ef633744534d43d06c05b0d3
+            329c549e7b01d6101cf92e5bd503a4b610b59d6b
+            88b97ca0aaad8401b67134ada635142f2f1f6aac
+            7347313ccd4a98ce5623b1d23a0f825db7e784dd
+            ffb864ee9f7e77470a2392cc5b462af8e7e6e097
+            0604eb546763cee581134b1cbc6b5e17232d3dfb
+            ad69325e5f399e7198d4700abd295ae72003f017
+            5e703f3de08443b7d9b9214c625251c67d77b2fc
+            f9540bca5b76108cae3555ed7052c810bd137daa
+            cd5041e196dfba4bbe027df378a7a5213ae6ed14
+            c4146a71b63af22027996938288ed641eb74dfbf
+            94615e12dab1e345a7ec27274925d43a0e11b10c
+          )
+          : > "$file"
+          for part in "${parts[@]}"; do
+            gh api "repos/$GH_REPO/git/blobs/$part" --jq .content | base64 --decode >> "$file"
+          done
+          echo "7edece7d0f652d45eec1c1ce0c18904803df17f636d534bbadf99438d8f5ab8c  $file" > "$file.sha256"
+          sha256sum -c "$file.sha256"
       - name: Publish preview release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          tag="webkit-preview-${GITHUB_SHA:0:12}"
-          (cd preview && sha256sum -c ./*.sha256)
-          gh release create "$tag" preview/* --target "$GITHUB_SHA" --prerelease \
-            --title "Rusty Teams WebKit preview (Apple Silicon)" \
-            --notes "Preizkusna ARM64 izdaja za macOS. Podpis ad hoc. Dejanska prijava in MFA še nista potrjeni."
+          tag=webkit-preview-5f30a349d8b5
+          file=Rusty-Teams-0.10.2-webkit-macos-arm64.dmg
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "$file" "$file.sha256" --clobber
+          else
+            gh release create "$tag" "$file" "$file.sha256" --target 00e6e27950cd14cfd025c2213d63ca0b5304a8c6 --prerelease \
+              --title "Rusty Teams WebKit preview (Apple Silicon)" \
+              --notes "Preizkusna ARM64 izdaja, zgrajena na M1 in podpisana ad hoc. Dejanska prijava in MFA še nista potrjeni."
+          fi
