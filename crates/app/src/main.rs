@@ -188,6 +188,10 @@ fn main_window_options(store: &Store, cx: &App) -> WindowOptions {
 }
 
 fn main() {
+    #[cfg(target_os = "macos")]
+    if webview::webkit::run_host_if_requested() {
+        return;
+    }
     video_player::prepare_locale();
     // Hidden mode of the Markdown preview: render one diagram and exit, before any app setup.
     let mut raw = std::env::args().skip(1);

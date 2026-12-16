@@ -1,5 +1,5 @@
 #[path = "safari_identity.rs"]
-mod safari_identity;
+pub(crate) mod safari_identity;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -680,7 +680,7 @@ fn login_hint<E>(
 }
 
 /// The email typed at the cold-start prompt, for as long as it may name the sign-in.
-struct TypedEmail {
+pub(crate) struct TypedEmail {
     email: Mutex<Option<String>>,
     context_path: Option<PathBuf>,
 }
@@ -688,7 +688,11 @@ struct TypedEmail {
 impl TypedEmail {
     /// Empty outside the work path's home org: nobody has checked that Teams Free passes a
     /// `login_hint` on to its sign-in, and the app enters a guest org only after it has signed in.
-    fn new(context_path: Option<PathBuf>, context: TeamsContext, in_guest_org: bool) -> TypedEmail {
+    pub(crate) fn new(
+        context_path: Option<PathBuf>,
+        context: TeamsContext,
+        in_guest_org: bool,
+    ) -> TypedEmail {
         let context_path = context_path.filter(|_| context == TeamsContext::Work && !in_guest_org);
         let email = context_path.as_deref().and_then(|path| {
             let account_context = AccountContext::load(path);
