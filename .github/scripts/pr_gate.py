@@ -365,6 +365,27 @@ def dry_run(github: GitHub, number: int) -> int:
     return 1
 
 
+def handle_workflow_run(github: GitHub, event: dict, repository: str) -> int:
+    """Recheck current PR metadata from GitHub; never execute workflow artifacts."""
+    run = event.get("workflow_run") or {}
+    workflow = github.request("GET", f"/actions/workflows/{GATE_WORKFLOW}")
+    if run.get("event") != "pull_request" or run.get("workflow_id") != workflow["id"]:
+        return 0
+    sha = run.get("head_sha", "")
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise ValueError("Invalid workflow head SHA")
+    failed = False
+    for raw in github.paged(f"/commits/{sha}/pulls"):
+        base = raw.get("base") or {}
+        head = raw.get("head") or {}
+        base_repo = (base.get("repo") or {}).get("full_name", "")
+        if raw.get("state") != "open" or head.get("sha") != sha or base_repo.lower() != repository.lower():
+            continue
+        if not run_gate(github, raw["number"], enforce=True):
+            failed = True
+    return 1 if failed else 0
+
+
 def main() -> int:
     repository = os.environ.get("GITHUB_REPOSITORY") or DEFAULT_REPOSITORY
     github = GitHub(repository, os.environ.get("GITHUB_TOKEN", ""))
@@ -377,6 +398,9 @@ def main() -> int:
     if os.environ.get("GITHUB_ACTIONS") != "true":
         print("Writes to GitHub only run in CI. Locally use --dry-run <PR number>.", file=sys.stderr)
         return 2
+    if os.environ.get("GITHUB_EVENT_NAME") == "workflow_run":
+        with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as event_file:
+            return handle_workflow_run(github, json.load(event_file), repository)
     number = os.environ.get("PR_NUMBER", "").strip()
     if number:
         return 0 if run_gate(github, int(number), enforce=True) else 1
