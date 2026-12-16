@@ -48,6 +48,12 @@ constexpr int kMaxConsecutiveErrors = 10;
 constexpr int64_t kMaxDecodedPixels = 7680LL * 4320;
 constexpr int kMaxDecodedDimension = 8192;
 
+bool IsValidDecodedSize(int width, int height) {
+  return width > 0 && height > 0 && width <= kMaxDecodedDimension &&
+         height <= kMaxDecodedDimension &&
+         static_cast<int64_t>(width) * height <= kMaxDecodedPixels;
+}
+
 // ABI-stable leading headers of FFmpeg structs across libavcodec 59..63 and
 // libavutil 57..61 (FFmpeg 5 through 9 on 64-bit Linux). Verified at runtime
 // during loader initialization before any decoder is advertised.
@@ -761,6 +767,10 @@ int32_t VaapiVideoDecoderImpl::DrainFrames(const EncodedImage& input_image,
     }
 
     const auto* hw_hdr = static_cast<const AvFrameHeader*>(hw_frame_);
+    if (!IsValidDecodedSize(hw_hdr->width, hw_hdr->height)) {
+      api_->av_frame_unref(hw_frame_);
+      return WEBRTC_VIDEO_CODEC_ERROR;
+    }
     const AvFrameHeader* src_hdr = nullptr;
     if (hw_hdr->format == api_->pix_fmt_vaapi) {
       api_->av_frame_unref(sw_frame_);
@@ -802,9 +812,7 @@ int32_t VaapiVideoDecoderImpl::DrainFrames(const EncodedImage& input_image,
 
     const int width = src_hdr->width;
     const int height = src_hdr->height;
-    if (width <= 0 || height <= 0 || width > kMaxDecodedDimension ||
-        height > kMaxDecodedDimension ||
-        static_cast<int64_t>(width) * height > kMaxDecodedPixels) {
+    if (!IsValidDecodedSize(width, height)) {
       api_->av_frame_unref(sw_frame_);
       api_->av_frame_unref(hw_frame_);
       return WEBRTC_VIDEO_CODEC_ERROR;
