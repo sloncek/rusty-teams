@@ -1,0 +1,60 @@
+name: Publish WebKit preview DMG
+
+on:
+  push:
+    branches:
+      - fix/safari-sign-in
+    paths:
+      - .github/workflows/webkit-preview-release.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build and verify Apple Silicon DMG
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          scripts/build-macos.sh crates/app teams
+          release_dir=target/aarch64-apple-darwin/release
+          mkdir -p preview
+          dmg=Rusty-Teams-0.10.2-webkit-macos-arm64.dmg
+          bash scripts/package-macos-dmg.sh "$release_dir/Rusty Teams.app" "preview/$dmg"
+          bash scripts/macos/verify-dmg.sh "preview/$dmg"
+          (cd preview && shasum -a 256 "$dmg" > "$dmg.sha256")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: webkit-preview-dmg
+          path: preview/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: webkit-preview-dmg
+          path: preview
+      - name: Publish preview release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="webkit-preview-${GITHUB_SHA:0:12}"
+          (cd preview && sha256sum -c ./*.sha256)
+          gh release create "$tag" preview/* --target "$GITHUB_SHA" --prerelease \
+            --title "Rusty Teams WebKit preview (Apple Silicon)" \
+            --notes "Preizkusna ARM64 izdaja za macOS. Podpis ad hoc. Dejanska prijava in MFA še nista potrjeni."
