@@ -351,6 +351,11 @@ impl Launcher for SystemLauncher {
                     start_urls: &request.start_urls,
                 })
             }
+            Engine::Safari => {
+                return Err(BrowserError::Environment(
+                    "Safari is controlled through Apple Events".into(),
+                ));
+            }
             Engine::Firefox => {
                 write_firefox_prefs(&self.config.profile)?;
                 firefox_arguments(&ArgumentSpec {

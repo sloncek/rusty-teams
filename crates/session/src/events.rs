@@ -38,6 +38,11 @@ pub struct TabCommand {
 }
 
 impl TabCommand {
+    /// Resolves when the caller has dropped its response, for example after a timeout.
+    pub async fn cancelled(&mut self) {
+        self.reply.closed().await;
+    }
+
     pub fn respond(self, outcome: Result<Value>) {
         let _ = self.reply.send(outcome);
     }

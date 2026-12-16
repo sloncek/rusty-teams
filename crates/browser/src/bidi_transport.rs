@@ -23,6 +23,11 @@ static NEXT_CHANNEL: AtomicU64 = AtomicU64::new(1);
 
 /// The transport that fits the browser: BiDi for Firefox, the CDP endpoint otherwise.
 pub fn session_transport(browser: &Browser, endpoint: &str) -> Arc<dyn Transport> {
+    if let Some(safari) = browser.safari() {
+        return Arc::new(crate::safari_transport::SafariTransport::new(
+            safari.clone(),
+        ));
+    }
     match browser.bidi() {
         Some(bidi) => Arc::new(BidiTransport::new(bidi.clone())),
         None => Arc::new(session::CdpTransport::new(endpoint)),

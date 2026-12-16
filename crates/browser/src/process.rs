@@ -153,6 +153,7 @@ pub(crate) fn listener_runs_profile(
             profile_lock_pid(profile) == Some(pid) || chromium_runs_profile(platform, pid, profile)
         }
         Engine::Firefox => firefox_runs_profile(platform, pid, profile)?,
+        Engine::Safari => return Some(Owner::Other),
     };
     Some(if own {
         Owner::This { pid }

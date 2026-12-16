@@ -216,6 +216,18 @@ fn remove_account(account: &Account, data_dir: &Path) -> Vec<String> {
                 .collect();
         }
     }
+    #[cfg(target_os = "macos")]
+    for context in [
+        app_base::account_context::TeamsContext::Work,
+        app_base::account_context::TeamsContext::Personal,
+    ] {
+        let profile = crate::account_session::webkit_profile_path(account, context, None);
+        if profile.exists()
+            && let Err(error) = webview::webkit::WebKitTransport::remove_profile(&profile)
+        {
+            return vec![format!("WebKit profile removal failed: {error}")];
+        }
+    }
     remove_calendar_credentials(&account_paths(data_dir));
     // Listed after the caches were read: opening one may have left its journal files.
     let mut targets = account_paths(data_dir);

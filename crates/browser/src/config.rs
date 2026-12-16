@@ -42,6 +42,11 @@ pub(crate) const MACOS_CHROME_APP_PATHS: [&str; 6] = [
     "Helium.app/Contents/MacOS/Helium",
     "Vivaldi.app/Contents/MacOS/Vivaldi",
 ];
+/// Safari is supplied by macOS, including on machines without another browser.
+pub(crate) const MACOS_SAFARI_PATHS: [&str; 2] = [
+    "/Applications/Safari.app/Contents/MacOS/Safari",
+    "/System/Applications/Safari.app/Contents/MacOS/Safari",
+];
 /// Firefox-based browsers, tried only when no Chromium browser is installed.
 pub(crate) const MACOS_FIREFOX_APP_PATHS: [&str; 4] = [
     "Firefox.app/Contents/MacOS/firefox",
@@ -108,11 +113,21 @@ pub fn flatpak_profile_folders(home_dir: &Path) -> Vec<PathBuf> {
 pub enum Engine {
     Chromium,
     Firefox,
+    Safari,
 }
 
 impl Engine {
     pub fn of_executable(path: &Path) -> Engine {
-        if let Some((_, engine)) = flatpak_browser(path) {
+        if path.file_name().is_some_and(|name| name == "Safari")
+            && path
+                .parent()
+                .and_then(Path::parent)
+                .and_then(Path::parent)
+                .and_then(Path::file_name)
+                .is_some_and(|name| name == "Safari.app")
+        {
+            Engine::Safari
+        } else if let Some((_, engine)) = flatpak_browser(path) {
             engine
         } else if crate::process::is_firefox_image(&path.to_string_lossy()) {
             Engine::Firefox
@@ -237,7 +252,7 @@ impl Config {
         let config = Config::detect()?;
         Ok(match config.engine {
             Engine::Firefox => config.with_profile_name(firefox_profile),
-            Engine::Chromium => config.with_profile_name(chrome_profile),
+            Engine::Chromium | Engine::Safari => config.with_profile_name(chrome_profile),
         })
     }
 
@@ -272,6 +287,15 @@ impl Config {
         {
             self.engine = Engine::Firefox;
             self.search = search;
+        } else if find_browser(&self.search, path_variable, exists).is_err()
+            && self.platform == Platform::Macos
+            && let Some(path) = MACOS_SAFARI_PATHS
+                .iter()
+                .map(PathBuf::from)
+                .find(|path| exists(path))
+        {
+            self.engine = Engine::Safari;
+            self.search = BrowserSearch::Files(vec![path]);
         }
         if self.engine == Engine::Firefox {
             self = self.with_profile_name(FIREFOX_PROFILE_NAME);
@@ -808,6 +832,20 @@ mod tests {
         );
         assert_eq!(config.engine, Engine::Chromium);
         assert!(config.profile.ends_with(PROFILE_NAME));
+    }
+
+    #[test]
+    fn safari_is_available_when_no_other_browser_is_installed() {
+        let safari = "/System/Applications/Safari.app/Contents/MacOS/Safari";
+        let config = select(&[safari], None);
+        assert_eq!(config.engine, Engine::Safari);
+        assert_eq!(
+            find_browser(&config.search, &OsString::new(), &|path| path
+                == Path::new(safari))
+            .unwrap(),
+            PathBuf::from(safari)
+        );
+        assert_eq!(select(&[], Some(safari)).engine, Engine::Safari);
     }
 
     #[test]
