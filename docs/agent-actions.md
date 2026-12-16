@@ -51,4 +51,13 @@ Delegate a message to a coding-agent CLI. Hover a message, click the robot butto
 
 | Topic | State |
 |---|---|
-| Replies | Agents never send on their own. They write through the MCP tool `write_message`, and the user reviews each message unless review is off (Settings > MCP) |
+| Replies | Agents write through the MCP tool `write_message`. The user reviews each message unless review is off or a temporary writing window applies (Settings > MCP). |
+
+## MCP trust boundary
+
+The local MCP endpoint uses one bearer token for all configured clients. Treat every
+client holding that token as equally trusted. Agent names and session IDs supplied
+in tool calls identify the requested agent or session for routing; they are not
+authenticated client identities. Temporary writing windows and scheduled wakeups
+therefore do not isolate clients sharing the token. Do not share the token with
+untrusted clients, and keep review enabled when using agents with different trust levels.

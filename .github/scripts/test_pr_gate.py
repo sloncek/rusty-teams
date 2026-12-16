@@ -1,5 +1,6 @@
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import pr_gate
 from pr_gate import LABEL_ACCEPTED, LABEL_NO_VISUAL, ChangedFile, PullRequest, check, linked_issue_numbers, parse_sections
@@ -206,7 +207,7 @@ class LabelTests(unittest.TestCase):
 
 
 class RerunTests(unittest.TestCase):
-    RUNS_PATH = "/actions/workflows/pr-gate.yml/runs?head_sha=abc&event=pull_request_target&per_page=20"
+    RUNS_PATH = "/actions/workflows/pr-gate.yml/runs?head_sha=abc&event=pull_request&per_page=20"
     PULL = {"number": 5, "head": {"sha": "abc"}}
 
     def runs(self, *runs):
@@ -227,6 +228,76 @@ class RerunTests(unittest.TestCase):
         )
         pr_gate.rerun_failed_gate(github, self.PULL)
         self.assertEqual(len(github.calls), 1)
+
+
+class ReadOnlyGateTests(unittest.TestCase):
+    def result(self, raw, pull_request):
+        with patch.object(pr_gate, "load_pull_request", return_value=(raw, pull_request)):
+            return pr_gate.ci_read_only(None, 5)
+
+    def test_draft_and_exempt_prs_are_skipped(self):
+        raw = {"state": "open", "user": {"type": "User"}, "author_association": "NONE", "draft": True}
+        self.assertEqual(self.result(raw, make(body="")), 0)
+        raw.update(draft=False, author_association="COLLABORATOR")
+        self.assertEqual(self.result(raw, make(body="")), 0)
+
+    def test_ready_and_incomplete_prs_are_checked(self):
+        raw = {"state": "open", "user": {"type": "User"}, "author_association": "NONE", "draft": False}
+        self.assertEqual(self.result(raw, make()), 0)
+        self.assertEqual(self.result(raw, make(body="")), 1)
+
+
+class WorkflowRunTests(unittest.TestCase):
+    def pull(self, number, sha, repo="me/repo", branch="feature/test"):
+        return {
+            "number": number,
+            "state": "open",
+            "head": {"sha": sha, "ref": branch, "repo": {"full_name": "me/fork"}},
+            "base": {"repo": {"full_name": repo}},
+        }
+
+    def test_only_current_associated_prs_are_processed(self):
+        sha = "a" * 40
+        github = FakeGitHub({
+            "/actions/workflows/pr-gate.yml": {"id": 10},
+            "/pulls/1": self.pull(1, sha),
+            "/pulls/2": self.pull(2, "b" * 40),
+            "/pulls/3": self.pull(3, sha, repo="other/repo"),
+        })
+        event = {"workflow_run": {
+            "event": "pull_request", "workflow_id": 10, "head_sha": sha,
+            "pull_requests": [{"number": 1}, {"number": 2}, {"number": 3}],
+        }}
+        with patch.object(pr_gate, "run_gate", return_value=True) as gate:
+            self.assertEqual(pr_gate.handle_workflow_run(github, event, "me/repo"), 0)
+            gate.assert_called_once_with(github, 1, enforce=True, expected_sha=sha)
+
+    def test_fork_fallback_checks_head_repository_and_branch(self):
+        sha = "a" * 40
+        github = FakeGitHub({"/actions/workflows/pr-gate.yml": {"id": 10}})
+        wrong_repo = self.pull(2, sha)
+        wrong_repo["head"]["repo"]["full_name"] = "other/fork"
+        wrong_branch = self.pull(3, sha, branch="other")
+        event = {"workflow_run": {
+            "event": "pull_request", "workflow_id": 10, "head_sha": sha,
+            "pull_requests": [], "head_repository": {"full_name": "me/fork"},
+            "head_branch": "feature/test",
+        }}
+        with patch.object(github, "paged", return_value=[self.pull(1, sha), wrong_repo, wrong_branch], create=True) as paged, patch.object(pr_gate, "run_gate", return_value=True) as gate:
+            self.assertEqual(pr_gate.handle_workflow_run(github, event, "me/repo"), 0)
+            paged.assert_called_once_with("/pulls?state=open&head=me%3Afeature%2Ftest")
+            gate.assert_called_once_with(github, 1, enforce=True, expected_sha=sha)
+
+    def test_stale_head_is_skipped_before_writes(self):
+        with patch.object(pr_gate, "load_pull_request", return_value=({"head": {"sha": "b" * 40}}, None)):
+            self.assertTrue(pr_gate.run_gate(None, 1, enforce=True, expected_sha="a" * 40))
+
+    def test_other_workflow_is_ignored(self):
+        github = FakeGitHub({"/actions/workflows/pr-gate.yml": {"id": 10}})
+        event = {"workflow_run": {"event": "pull_request", "workflow_id": 11, "head_sha": "a" * 40}}
+        with patch.object(pr_gate, "run_gate") as gate:
+            self.assertEqual(pr_gate.handle_workflow_run(github, event, "me/repo"), 0)
+            gate.assert_not_called()
 
 
 if __name__ == "__main__":

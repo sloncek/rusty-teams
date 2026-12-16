@@ -256,6 +256,26 @@ pub fn chat_allowed(conversation_id: &str, cx: &App) -> bool {
     policy.write && policy.can_read_any_kind(conversation_id)
 }
 
+/// A direct proposal can wait in the queue while permissions or its grant change.
+pub fn direct_write_allowed(conversation_id: &str, agent: Option<&str>, cx: &App) -> bool {
+    let Some(api) = handle(cx) else {
+        return false;
+    };
+    let api = api.read(cx);
+    let kind = match api.store.chat(conversation_id) {
+        Ok(Some(chat)) if chat.kind.eq_ignore_ascii_case("meeting") => {
+            mcp::ConversationKind::Meeting
+        }
+        Ok(Some(_)) => mcp::ConversationKind::Chat,
+        Ok(None) => match api.store.channel(conversation_id) {
+            Ok(Some(_)) => mcp::ConversationKind::Channel,
+            _ => return false,
+        },
+        Err(_) => return false,
+    };
+    api.hub.can_deliver_direct(kind, conversation_id, agent)
+}
+
 pub fn allow_chat(conversation_id: &str, cx: &mut App) {
     let Some(api) = handle(cx) else {
         return;

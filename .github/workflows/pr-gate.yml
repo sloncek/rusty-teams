@@ -1,42 +1,34 @@
-# Checks that a pull request is ready for review (CONTRIBUTING.md, "When a PR is ready for review").
-# pull_request_target so it also runs on forks of first-time contributors without approval.
-# It checks out main only and reads the PR as data through the API: never check out or run PR code here.
+# PR checks have read-only permissions. Writes run in the default-branch automation.
 name: PR gate
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, synchronize, reopened, ready_for_review, labeled, unlabeled]
-  issues:
-    types: [labeled, unlabeled]
-  workflow_dispatch:
 
 permissions:
-  actions: write
   contents: read
-  issues: write
-  pull-requests: write
 
 concurrency:
-  group: pr-gate-${{ github.event.pull_request.number || github.event.issue.number || 'all' }}
+  group: pr-gate-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
   gate:
     name: Ready for review
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    if: "github.event_name != 'issues' || github.event.label.name == 'status: accepted'"
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
           sparse-checkout: .github/scripts
-
-      - name: Check
+      - name: Check PR metadata
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          ISSUE_NUMBER: ${{ github.event.issue.number }}
-        run: python3 -I .github/scripts/pr_gate.py
+        run: python3 -I .github/scripts/pr_gate.py --ci-read-only "$PR_NUMBER"
 

@@ -1,6 +1,6 @@
 use std::ffi::OsString;
 use std::fs;
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use super::error::InstallError;
@@ -29,34 +29,128 @@ pub(super) fn write_atomic(path: &Path, contents: &str) -> Result<(), InstallErr
     }
     if existing.is_some() {
         let backup = sibling(path, "", ".bak-rusty-teams");
-        if !backup.exists() {
-            fs::copy(path, &backup).map_err(|error| InstallError::io(&backup, error))?;
-        }
+        backup_if_absent(path, &backup).map_err(|error| InstallError::io(&backup, error))?;
     }
-    let temporary = sibling(path, ".", ".rusty-teams.tmp");
-    let result = write_temporary(&temporary, contents, existing.as_ref())
-        .and_then(|()| fs::rename(&temporary, path));
-    if let Err(error) = result {
+    let temporary = sibling(
+        path,
+        ".",
+        &format!(".{}.rusty-teams.tmp", uuid::Uuid::new_v4()),
+    );
+    write_temporary(&temporary, contents).map_err(|error| InstallError::io(path, error))?;
+    if let Err(error) = fs::rename(&temporary, path) {
         let _ = fs::remove_file(&temporary);
         return Err(InstallError::io(path, error));
     }
     Ok(())
 }
 
-fn write_temporary(
-    temporary: &Path,
-    contents: &str,
-    existing: Option<&fs::Metadata>,
-) -> std::io::Result<()> {
+fn private_new_file(path: &Path) -> io::Result<fs::File> {
     let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(temporary)?;
-    file.write_all(contents.as_bytes())?;
-    file.sync_all()?;
-    if let Some(metadata) = existing {
-        fs::set_permissions(temporary, metadata.permissions())?;
+    options.open(path)
+}
+
+fn backup_if_absent(path: &Path, backup: &Path) -> io::Result<()> {
+    let mut destination = match private_new_file(backup) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            let metadata = fs::symlink_metadata(backup)?;
+            if !metadata.file_type().is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "backup is not a regular file",
+                ));
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if metadata.permissions().mode() & 0o077 != 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "existing backup has unsafe permissions",
+                    ));
+                }
+            }
+            return Ok(());
+        }
+        Err(error) => return Err(error),
+    };
+    let result = (|| {
+        io::copy(&mut fs::File::open(path)?, &mut destination)?;
+        destination.sync_all()
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(backup);
     }
-    Ok(())
+    result
+}
+
+fn write_temporary(temporary: &Path, contents: &str) -> io::Result<()> {
+    let mut file = private_new_file(temporary)?;
+    let result = file
+        .write_all(contents.as_bytes())
+        .and_then(|()| file.sync_all());
+    if result.is_err() {
+        let _ = fs::remove_file(temporary);
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn existing_configuration_and_backup_are_private() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.json");
+        fs::write(&path, "old").unwrap();
+        write_atomic(&path, "new").unwrap();
+        let backup = sibling(&path, "", ".bak-rusty-teams");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+        assert_eq!(fs::read_to_string(&backup).unwrap(), "old");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for file in [&path, &backup] {
+                assert_eq!(fs::metadata(file).unwrap().permissions().mode() & 0o077, 0);
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn existing_symlinks_are_never_opened_for_writing() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("target");
+        let temporary = directory.path().join("temporary");
+        let backup = directory.path().join("backup");
+        let config = directory.path().join("config");
+        fs::write(&target, "untouched").unwrap();
+        fs::write(&config, "config").unwrap();
+        symlink(&target, &temporary).unwrap();
+        symlink(&target, &backup).unwrap();
+        assert!(write_temporary(&temporary, "new").is_err());
+        assert!(backup_if_absent(&config, &backup).is_err());
+        assert_eq!(fs::read_to_string(target).unwrap(), "untouched");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn existing_public_backup_is_rejected() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config");
+        let backup = sibling(&path, "", ".bak-rusty-teams");
+        fs::write(&path, "old").unwrap();
+        fs::write(&backup, "old backup").unwrap();
+        fs::set_permissions(&backup, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(write_atomic(&path, "new").is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), "old");
+    }
 }

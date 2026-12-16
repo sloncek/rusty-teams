@@ -1,7 +1,7 @@
 """Checks whether a pull request is ready for review (CONTRIBUTING.md, "When a PR is ready for review").
 
-Run by .github/workflows/pr-gate.yml under pull_request_target: it reads the PR as data
-through the API and never checks out or runs code from the PR.
+The read-only PR workflow evaluates metadata using this script. Privileged
+label and comment automation runs the default-branch copy of this script.
 
 Locally, before a PR leaves draft: `python3 .github/scripts/pr_gate.py --dry-run <number>`.
 It prints what is missing and changes nothing on GitHub.
@@ -308,8 +308,11 @@ def convert_to_draft(github: GitHub, node_id: str) -> None:
         print(f"::warning::could not convert to draft: {error}")
 
 
-def run_gate(github: GitHub, number: int, enforce: bool) -> bool:
+def run_gate(github: GitHub, number: int, enforce: bool, expected_sha: str | None = None) -> bool:
     raw, pull_request = load_pull_request(github, number)
+    if expected_sha is not None and (raw.get("head") or {}).get("sha") != expected_sha:
+        print(f"#{number}: head changed, skipping stale workflow run")
+        return True
     if raw["state"] != "open":
         return True
     if is_exempt(raw, pull_request.labels):
@@ -333,11 +336,24 @@ def run_gate(github: GitHub, number: int, enforce: bool) -> bool:
 def rerun_failed_gate(github: GitHub, raw: dict) -> None:
     """A sweep or an issue label passes the PR, but the red check sits on the head commit's own run: run that again."""
     sha = urllib.parse.quote(raw["head"]["sha"])
-    runs = github.request("GET", f"/actions/workflows/{GATE_WORKFLOW}/runs?head_sha={sha}&event=pull_request_target&per_page=20")
+    runs = github.request("GET", f"/actions/workflows/{GATE_WORKFLOW}/runs?head_sha={sha}&event=pull_request&per_page=20")
     latest = max((runs or {}).get("workflow_runs", []), key=lambda run: run["created_at"], default=None)
     if latest and latest.get("conclusion") == "failure":
         github.request("POST", f"/actions/runs/{latest['id']}/rerun")
         print(f"#{raw['number']}: re-ran the failed gate run {latest['id']}")
+
+
+def ci_read_only(github: GitHub, number: int) -> int:
+    """Evaluate the same readiness rules without writing labels or comments."""
+    raw, pull_request = load_pull_request(github, number)
+    if raw["state"] != "open" or is_exempt(raw, pull_request.labels) or raw.get("draft"):
+        print(f"#{number}: gate skipped for closed, exempt or draft PR")
+        return 0
+    missing = check(pull_request)
+    print(f"#{number}: {'not ready' if missing else 'ready for review'}")
+    for item in missing:
+        print(f"  - {item}")
+    return 1 if missing else 0
 
 
 def dry_run(github: GitHub, number: int) -> int:
@@ -352,18 +368,60 @@ def dry_run(github: GitHub, number: int) -> int:
     return 1
 
 
+def handle_workflow_run(github: GitHub, event: dict, repository: str) -> int:
+    """Recheck current PR metadata from GitHub; never execute workflow artifacts."""
+    run = event.get("workflow_run") or {}
+    workflow = github.request("GET", f"/actions/workflows/{GATE_WORKFLOW}")
+    if run.get("event") != "pull_request" or run.get("workflow_id") != workflow["id"]:
+        return 0
+    sha = run.get("head_sha", "")
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise ValueError("Invalid workflow head SHA")
+    associated = {item["number"] for item in (run.get("pull_requests") or []) if "number" in item}
+    head_repo = (run.get("head_repository") or {}).get("full_name", "")
+    head_branch = run.get("head_branch", "")
+    if associated:
+        pulls = (github.request("GET", f"/pulls/{number}") for number in sorted(associated))
+    elif head_repo and head_branch and "/" in head_repo:
+        # Fork workflow runs may omit pull_requests. Query open PRs by head
+        # because the commit endpoint can omit open PRs on the default branch.
+        owner = head_repo.split("/", 1)[0]
+        query = urllib.parse.urlencode({"state": "open", "head": f"{owner}:{head_branch}"})
+        pulls = github.paged(f"/pulls?{query}")
+    else:
+        print("::warning::Workflow run has no identifiable pull request")
+        return 0
+    failed = False
+    for raw in pulls:
+        base = raw.get("base") or {}
+        head = raw.get("head") or {}
+        base_repo = (base.get("repo") or {}).get("full_name", "")
+        if raw.get("state") != "open" or head.get("sha") != sha or base_repo.lower() != repository.lower():
+            continue
+        if (head_repo and (head.get("repo") or {}).get("full_name", "").lower() != head_repo.lower()) or (
+            head_branch and head.get("ref") != head_branch
+        ):
+            continue
+        if not run_gate(github, raw["number"], enforce=True, expected_sha=sha):
+            failed = True
+    return 1 if failed else 0
+
+
 def main() -> int:
     repository = os.environ.get("GITHUB_REPOSITORY") or DEFAULT_REPOSITORY
     github = GitHub(repository, os.environ.get("GITHUB_TOKEN", ""))
     if len(sys.argv) > 1:
-        number_argument = re.search(r"(\d+)$", sys.argv[2]) if len(sys.argv) == 3 and sys.argv[1] == "--dry-run" else None
+        number_argument = re.search(r"(\d+)$", sys.argv[2]) if len(sys.argv) == 3 and sys.argv[1] in ("--dry-run", "--ci-read-only") else None
         if not number_argument:
-            print("usage: python3 .github/scripts/pr_gate.py --dry-run <PR number or URL>", file=sys.stderr)
+            print("usage: python3 .github/scripts/pr_gate.py [--dry-run | --ci-read-only] <PR number or URL>", file=sys.stderr)
             return 2
-        return dry_run(github, int(number_argument.group(1)))
+        return (ci_read_only if sys.argv[1] == "--ci-read-only" else dry_run)(github, int(number_argument.group(1)))
     if os.environ.get("GITHUB_ACTIONS") != "true":
         print("Writes to GitHub only run in CI. Locally use --dry-run <PR number>.", file=sys.stderr)
         return 2
+    if os.environ.get("GITHUB_EVENT_NAME") == "workflow_run":
+        with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as event_file:
+            return handle_workflow_run(github, json.load(event_file), repository)
     number = os.environ.get("PR_NUMBER", "").strip()
     if number:
         return 0 if run_gate(github, int(number), enforce=True) else 1

@@ -11,7 +11,7 @@ use store::{
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::{Notify, Semaphore};
 
-use crate::policy::AgentPolicy;
+use crate::policy::{AgentPolicy, ConversationKind};
 use crate::source::{MeetingDraft, ReactionInfo};
 
 const EVENT_CAPACITY: usize = 1000;
@@ -288,6 +288,15 @@ struct HubState {
     app_sessions: HashSet<String>,
 }
 
+impl HubState {
+    fn needs_review(&self, conversation_id: &str, agent: Option<&str>) -> bool {
+        let granted = self.free_writing.get(conversation_id).is_some_and(|grant| {
+            grant.until > Utc::now() && (grant.agent.is_none() || grant.agent.as_deref() == agent)
+        });
+        self.policy.review && !granted
+    }
+}
+
 pub struct AgentHub {
     state: Mutex<HubState>,
     wake: Notify,
@@ -393,10 +402,18 @@ impl AgentHub {
     }
 
     pub fn needs_review(&self, conversation_id: &str, agent: Option<&str>) -> bool {
-        let granted = self
-            .free_writing(conversation_id)
-            .is_some_and(|grant| grant.agent.is_none() || grant.agent.as_deref() == agent);
-        self.policy().review && !granted
+        self.lock().needs_review(conversation_id, agent)
+    }
+
+    /// Recheck the current policy and grant when a queued direct proposal is delivered.
+    pub fn can_deliver_direct(
+        &self,
+        kind: ConversationKind,
+        conversation_id: &str,
+        agent: Option<&str>,
+    ) -> bool {
+        let state = self.lock();
+        state.policy.can_write(kind, conversation_id) && !state.needs_review(conversation_id, agent)
     }
 
     pub fn pending_proposal(&self, conversation_id: &str) -> Option<Proposal> {
@@ -1067,6 +1084,33 @@ mod tests {
             .collect();
         assert_eq!(kinds.len(), 3);
         assert_eq!(kinds[1], None);
+    }
+
+    #[test]
+    fn queued_direct_writes_recheck_permissions_and_grants() {
+        let (hub, _receiver, _store) = hub_with(open_policy());
+        let kind = ConversationKind::Chat;
+        let agent = Some("claude");
+        assert!(!hub.can_deliver_direct(kind, "c1", agent));
+        hub.grant_free_writing(
+            "c1",
+            Utc::now() + chrono::Duration::minutes(15),
+            Some("claude".to_owned()),
+        );
+        assert!(hub.can_deliver_direct(kind, "c1", agent));
+        assert!(!hub.can_deliver_direct(kind, "c1", Some("other")));
+        hub.stop_free_writing("c1");
+        assert!(!hub.can_deliver_direct(kind, "c1", agent));
+        hub.grant_free_writing("c1", Utc::now() - chrono::Duration::seconds(1), None);
+        assert!(!hub.can_deliver_direct(kind, "c1", agent));
+        let mut policy = open_policy();
+        policy.review = false;
+        assert!(policy.can_write(kind, "c1"));
+        hub.set_policy(policy.clone());
+        assert!(hub.can_deliver_direct(kind, "c1", agent));
+        policy.write = false;
+        hub.set_policy(policy);
+        assert!(!hub.can_deliver_direct(kind, "c1", agent));
     }
 
     #[test]
