@@ -194,7 +194,27 @@ jobs:
           name: teams-windows-arm64
           path: target/release/teams.exe
 
+  # The fork's validated ARM64 DMG was built on the MacBook Pro M1 from
+  # the same application tree as the WebKit preview. Pin its digest.
+  macos-fork:
+    name: Verify M1 macOS package
+    if: github.ref == 'refs/heads/release/multiplatform-webkit'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download verified M1 build
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 -o teams-macos-arm64.dmg \
+            https://github.com/sloncek/rusty-teams/releases/download/webkit-preview-5f30a349d8b5/Rusty-Teams-0.10.2-webkit-macos-arm64.dmg
+          echo '7edece7d0f652d45eec1c1ce0c18904803df17f636d534bbadf99438d8f5ab8c  teams-macos-arm64.dmg' | sha256sum --check
+      - uses: actions/upload-artifact@v7
+        with:
+          name: teams-macos
+          path: teams-macos-arm64.dmg
+          if-no-files-found: error
+
   macos:
+    if: github.ref != 'refs/heads/release/multiplatform-webkit'
     name: macOS
     runs-on: macos-latest
     timeout-minutes: 90
@@ -258,7 +278,7 @@ jobs:
 
   release:
     name: Release
-    needs: [linux, windows, windows-arm, macos]
+    needs: [linux, windows, windows-arm, macos, macos-fork]
     # A failed platform must not hide the artifacts the other jobs already uploaded.
     # The job stays red afterwards when an expected asset is missing.
     if: always() && !cancelled() && (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/release/multiplatform-webkit')
@@ -300,6 +320,7 @@ jobs:
       - name: Package
         id: package
         env:
+          FORK_RELEASE: ${{ github.ref == 'refs/heads/release/multiplatform-webkit' }}
           TAG: ${{ github.ref == 'refs/heads/release/multiplatform-webkit' && 'v0.10.2-fork.1' || github.ref_name }}
         run: |
           set -euo pipefail
@@ -325,7 +346,11 @@ jobs:
           fi
           take dist/teams-windows-amd64/teams.exe "release/rusty-teams-$ver-windows-amd64.exe" "windows-amd64"
           take dist/teams-windows-arm64/teams.exe "release/rusty-teams-$ver-windows-arm64.exe" "windows-arm64"
-          take dist/teams-macos/teams-macos.zip "release/rusty-teams-$ver-macos-arm64.zip" "macos"
+          if [[ -f dist/teams-macos/teams-macos.zip ]]; then
+            take dist/teams-macos/teams-macos.zip "release/rusty-teams-$ver-macos-arm64.zip" "macos"
+          elif [[ "$FORK_RELEASE" != true ]]; then
+            missing+=("macos")
+          fi
           take dist/teams-macos/teams-macos-arm64.dmg "release/rusty-teams-$ver-macos-arm64.dmg" "macos-dmg"
           if [[ -f "release/rusty-teams-$ver-macos-arm64.dmg" ]]; then
             echo 'macos_dmg=true' >> "$GITHUB_OUTPUT"
