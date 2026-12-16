@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 pub(crate) use chatsvc::graph_events::{attribute, unescape};
 
+use crate::markdown::escape_html;
 use crate::stored::is_reply_itemtype;
 
 const MENTION_ITEMTYPE: &str = "schema.skype.com/Mention";
@@ -55,9 +56,10 @@ pub(crate) fn graph_body(content: &str, forward_ids: &[String]) -> GraphBody {
         match rewrite {
             Rewrite::Mention => {
                 let text = plain_text(inner);
-                body.mention_texts.insert(item_id.to_owned(), text);
+                let id = unescape(item_id);
+                body.mention_texts.insert(id.clone(), text);
                 body.html
-                    .push_str(&format!("<at id=\"{item_id}\">{inner}</at>"));
+                    .push_str(&format!("<at id=\"{}\">{inner}</at>", escape_html(&id)));
             }
             Rewrite::Emoticon => match emoji_tag(inner) {
                 Some(tag) => body.html.push_str(&tag),
@@ -68,19 +70,23 @@ pub(crate) fn graph_body(content: &str, forward_ids: &[String]) -> GraphBody {
                 None => body.html.push_str(&rest[..rest.len() - after.len()]),
             },
             Rewrite::Reply if !item_id.is_empty() => {
-                body.html
-                    .push_str(&format!("<attachment id=\"{item_id}\"></attachment>"));
+                body.html.push_str(&format!(
+                    "<attachment id=\"{}\"></attachment>",
+                    escape_html(&unescape(item_id))
+                ));
                 body.quotes.push(quoted_message(item_id, inner));
             }
             Rewrite::Reply => body.html.push_str(&rest[..rest.len() - after.len()]),
-            Rewrite::Card => body
-                .html
-                .push_str(&format!("<attachment id=\"{item_id}\"></attachment>")),
+            Rewrite::Card => body.html.push_str(&format!(
+                "<attachment id=\"{}\"></attachment>",
+                escape_html(&unescape(item_id))
+            )),
             Rewrite::Forward => {
                 match forward_ids.get(body.forwards.len()) {
-                    Some(id) => body
-                        .html
-                        .push_str(&format!("<attachment id=\"{id}\"></attachment>")),
+                    Some(id) => body.html.push_str(&format!(
+                        "<attachment id=\"{}\"></attachment>",
+                        escape_html(id)
+                    )),
                     None => body.html.push_str(&rest[..rest.len() - after.len()]),
                 }
                 body.forwards.push(inner.to_owned());

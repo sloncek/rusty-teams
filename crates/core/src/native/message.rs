@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 use super::markup::{QuotedMessage, graph_body};
 use crate::forwarded::FORWARDED_CONTENT_TYPE;
+use crate::markdown::escape_html;
 use chatsvc::graph_events::{event_detail, is_event, user_id};
 
 const BOT_PREFIX: &str = "28:";
@@ -94,7 +95,10 @@ pub(crate) fn graph_message_json(conversation_id: &str, native: &Value) -> Optio
         let Some(attachment_id) = marker["id"].as_str() else {
             continue;
         };
-        let tag = format!("<attachment id=\"{attachment_id}\"></attachment>");
+        let tag = format!(
+            "<attachment id=\"{}\"></attachment>",
+            escape_html(attachment_id)
+        );
         if !html.contains(&tag) {
             html.push_str(&tag);
         }
@@ -413,6 +417,23 @@ mod tests {
                 Some(crate::stored::GroupMentionKind::Team),
                 Some(crate::stored::GroupMentionKind::Channel)
             ]
+        );
+    }
+
+    #[test]
+    fn reply_ids_cannot_inject_html_into_attachment_markers() {
+        let message = native(
+            "RichText/Html",
+            r#"<blockquote itemtype="http://schema.skype.com/Reply" itemid="42&quot;&gt;&lt;img src=&quot;https://attacker.example/p&quot;&gt;"><p itemprop="preview">old</p></blockquote><p>new</p>"#,
+            json!({}),
+        );
+        let graph = graph_message(CHAT, &message).unwrap();
+        let html = graph.body.unwrap().content.unwrap();
+        assert!(!html.contains("<img"));
+        assert!(html.contains("&quot;&gt;&lt;img"));
+        assert_eq!(
+            graph.attachments[0].id.as_deref(),
+            Some(r#"42"><img src="https://attacker.example/p">"#)
         );
     }
 
