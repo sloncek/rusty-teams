@@ -109,6 +109,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <string>$MACOSX_DEPLOYMENT_TARGET</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>Rusty Teams controls its Safari sign-in window to connect to Teams.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Rusty Teams uses your microphone for calls.</string>
     <key>NSCameraUsageDescription</key>

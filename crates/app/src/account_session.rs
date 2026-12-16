@@ -182,7 +182,9 @@ impl AccountSession {
         }
         let (ui_events, receiver) = mpsc::unbounded_channel();
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        if arguments.endpoint.is_none() {
+        if arguments.endpoint.is_none()
+            && (cfg!(target_os = "linux") || self.context == TeamsContext::Personal)
+        {
             let stale_guest_logins = match &self.start_org {
                 Some(_) => Vec::new(),
                 None => self
@@ -258,6 +260,26 @@ impl AccountSession {
 
     #[cfg(not(windows))]
     fn transport(&self, arguments: &Arguments) -> Arc<dyn session::Transport> {
+        #[cfg(target_os = "macos")]
+        if arguments.endpoint.is_none() && self.context == TeamsContext::Work {
+            let profile =
+                webkit_profile_path(&self.account, self.context, arguments.database.as_deref());
+            let apps = match self.context {
+                TeamsContext::Work => &session::App::ALL[..],
+                TeamsContext::Personal => &session::App::PERSONAL[..],
+            };
+            let transport = webview::webkit::WebKitTransport::start(&profile, apps);
+            let email = Arc::new(crate::linux_browser::TypedEmail::new(
+                AccountContext::path(&self.account),
+                self.context,
+                false,
+            ));
+            return Arc::new(crate::linux_browser::safari_identity::SafariIdentity::new(
+                transport,
+                self.store.clone(),
+                email,
+            ));
+        }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(browser) = &self.browser {
             return browser.start(self.store.clone());
@@ -374,6 +396,23 @@ pub(crate) fn data_path(account: &Account, name: &str) -> PathBuf {
         .data_local_dir()
         .map(|folder| folder.join(name))
         .unwrap_or_else(|| PathBuf::from(name))
+}
+
+/// Each account and Teams context has its own persistent WebKit data store.
+#[cfg(target_os = "macos")]
+pub(crate) fn webkit_profile_path(
+    account: &Account,
+    context: TeamsContext,
+    database: Option<&Path>,
+) -> PathBuf {
+    let name = match context {
+        TeamsContext::Work => "WebKit-work",
+        TeamsContext::Personal => "WebKit-personal",
+    };
+    match database.and_then(Path::parent) {
+        Some(parent) => parent.join(name),
+        None => data_path(account, name),
+    }
 }
 
 pub(crate) fn open_store(path: &Path) -> Store {

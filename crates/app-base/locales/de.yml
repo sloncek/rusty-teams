@@ -457,6 +457,7 @@ app_menu:
 sign_out:
   title: "Abmelden?"
   body: "%{app} startet neu und entfernt dieses Konto von diesem Gerät: die Anmeldung, zwischengespeicherte Chats, Entwürfe und App-Einstellungen. Deine Chats bleiben in Teams."
+  safari: "Safari teilt seine Browsersitzung mit anderen Apps. Dadurch werden die Rusty-Teams-Daten entfernt. Um auch die Safari-Anmeldung zu beenden, melde dich separat in Safari bei Microsoft ab."
   in_call: "Du bist noch in einem Anruf. Beim Abmelden legst du auf."
   demo: "Abmelden ist im Demomodus nicht verfügbar."
   custom_session: "Abmelden ist nicht verfügbar, wenn die App mit --database oder --endpoint läuft."
@@ -2622,6 +2623,8 @@ errors:
     exited_with_code: "mit Code %{code} beendet"
   browser:
     no_browser: "kein Browser auf %{endpoint}"
+    safari_personal: "Persönliches Teams benötigt Chrome oder Firefox, bis Safari die Identität des persönlichen Kontos prüfen kann."
+    safari_named_account: "Safari teilt sein Browserprofil. Benannte Konten benötigen Chrome oder Firefox mit einem isolierten Profil."
     chrome_not_found: "Chrome nicht gefunden: %{error}"
     environment: "Die Windows-Umgebung kann nicht gelesen werden: %{error}"
     port_busy: "Auf Port %{port} lauscht bereits etwas"
