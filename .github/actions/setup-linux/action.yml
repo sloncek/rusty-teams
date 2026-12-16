@@ -20,8 +20,8 @@ runs:
         # libva enables the hardware video codecs of webrtc-sys.
         # Hosted runners may include unrelated Microsoft repositories that return 403.
         # Disable only those source files on GitHub-hosted CI; this build does not use them.
-        if [[ "${RUNNER_ENVIRONMENT:-}" == "github-hosted" ]]; then
-          for source in /etc/apt/sources.list.d/*; do
+        if [[ "${GITHUB_ACTIONS:-}" == "true" && "${RUNNER_ENVIRONMENT:-}" == "github-hosted" ]]; then
+          for source in /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/azure-cli.list /etc/apt/sources.list.d/azure-cli.sources /etc/apt/sources.list.d/microsoft-prod.sources; do
             if [[ -f "$source" ]] && grep -qE "https?://packages\.microsoft\.com/" "$source"; then
               sudo mv "$source" "$RUNNER_TEMP/$(basename "$source").disabled"
             fi
