@@ -95,14 +95,15 @@ END:VCALENDAR</c:calendar-data>
         );
         assert_eq!(items[1].2, "SUMMARY:A & B");
     }
+
+    #[test]
+    fn calendar_data_preserves_whitespace_between_text_and_cdata() {
+        let xml = "<multistatus><response><href>/a</href><calendar-data>BEGIN:VCALENDAR\n<![CDATA[VERSION:2.0\n]]>BEGIN:VEVENT\n<![CDATA[SUMMARY:A & B\n]]>END:VEVENT\nEND:VCALENDAR</calendar-data></response></multistatus>";
+        let items = parse_calendar_query(xml);
+        assert_eq!(
+            items[0].2,
+            "BEGIN:VCALENDAR\nVERSION:2.0\nBEGIN:VEVENT\nSUMMARY:A & B\nEND:VEVENT\nEND:VCALENDAR"
+        );
+    }
 }
 
-#[test]
-fn calendar_data_preserves_whitespace_between_text_and_cdata() {
-    let xml = "<multistatus><response><href>/a</href><calendar-data>BEGIN:VCALENDAR\n<![CDATA[VERSION:2.0\n]]>BEGIN:VEVENT\n<![CDATA[SUMMARY:A & B\n]]>END:VEVENT\nEND:VCALENDAR</calendar-data></response></multistatus>";
-    let items = parse_calendar_query(xml);
-    assert_eq!(
-        items[0].2,
-        "BEGIN:VCALENDAR\nVERSION:2.0\nBEGIN:VEVENT\nSUMMARY:A & B\nEND:VEVENT\nEND:VCALENDAR"
-    );
-}
