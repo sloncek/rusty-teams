@@ -33,7 +33,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: .github/scripts
       - name: Check
-        if: github.event_name != 'issues' || github.event.label.name == 'status: accepted'
+        if: "github.event_name != 'issues' || github.event.label.name == 'status: accepted'"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
