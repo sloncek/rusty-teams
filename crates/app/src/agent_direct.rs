@@ -96,7 +96,7 @@ fn route(in_channel: bool, target_message: Option<MessageRecord>) -> Route {
 
 fn send_message(state: &Entity<AppState>, entry: ProposalEntry, cx: &mut App) {
     let conversation_id = entry.proposal.conversation_id.clone();
-    if !agent_api::direct_write_allowed(&conversation_id, entry.proposal.agent.as_deref(), cx) {
+    if !agent_api::direct_write_allowed(&conversation_id, entry.proposal.writer.as_deref(), cx) {
         agent_api::hold_for_review(&conversation_id, cx);
         return;
     }
@@ -182,7 +182,7 @@ fn add_reaction(
         reaction.conversation_id.clone(),
         reaction.message_id.clone(),
     );
-    if !agent_api::direct_write_allowed(&conversation_id, reaction.agent.as_deref(), cx) {
+    if !agent_api::direct_write_allowed(&conversation_id, reaction.writer.as_deref(), cx) {
         agent_api::hold_reaction_for_review(&conversation_id, &message_id, cx);
         reacting.borrow_mut().remove(&reaction.id);
         return;

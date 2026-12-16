@@ -3,7 +3,7 @@ status: proposed
 date: 2026-12-16
 ---
 
-# ADR 0043: Sign in with Safari on macOS
+# ADR 0045: Sign in with Safari on macOS
 
 ## Context
 
