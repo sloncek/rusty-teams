@@ -1,0 +1,38 @@
+# Privileged automation runs only from the default branch and treats PR data as untrusted.
+name: PR gate automation
+
+on:
+  workflow_run:
+    workflows: [PR gate]
+    types: [completed]
+  issues:
+    types: [labeled, unlabeled]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: pr-gate-automation-${{ github.event.workflow_run.head_sha || github.event.issue.number || 'all' }}
+  cancel-in-progress: true
+
+jobs:
+  automation:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Update gate labels and comments
+        if: "github.event_name != 'issues' || github.event.label.name == 'status: accepted'"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: python3 -I .github/scripts/pr_gate.py
