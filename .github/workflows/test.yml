@@ -80,7 +80,8 @@ jobs:
       - uses: ./.github/actions/setup-windows
 
       - name: Tests
-        run: cargo test --config "patch.crates-io.gpui-pre-windows.path=\"$GPUI_PRE_WINDOWS_PATCHED\""
+        run: cargo test --config "patch.crates-io.gpui-pre-windows.path=\"$GPUI_PRE_WINDOWS_PATCHED\"" -- --test-threads=1
+        # GPUI's test scheduler is process-global and rejects activity from other test threads.
 
   macos:
     name: macOS Apple Silicon check
