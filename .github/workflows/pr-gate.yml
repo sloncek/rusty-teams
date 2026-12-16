@@ -1,18 +1,15 @@
-# PR checks have read-only permissions. Label/comment automation runs trusted base code only.
+# PR checks have read-only permissions. Writes run in the default-branch automation.
 name: PR gate
 
 on:
   pull_request:
     types: [opened, edited, synchronize, reopened, ready_for_review, labeled, unlabeled]
-  issues:
-    types: [labeled, unlabeled]
-  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: pr-gate-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.issue.number || 'all' }}
+  group: pr-gate-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
@@ -35,26 +32,3 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: python3 -I .github/scripts/pr_gate.py --ci-read-only "$PR_NUMBER"
 
-  automation:
-    name: Update gate labels and comments
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      actions: write
-      issues: write
-      pull-requests: write
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ github.event.pull_request.base.sha || github.event.repository.default_branch }}
-          persist-credentials: false
-          sparse-checkout: .github/scripts
-      - name: Check
-        if: "github.event_name != 'issues' || github.event.label.name == 'status: accepted'"
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          ISSUE_NUMBER: ${{ github.event.issue.number }}
-        run: python3 -I .github/scripts/pr_gate.py
