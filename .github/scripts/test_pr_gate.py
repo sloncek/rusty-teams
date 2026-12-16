@@ -1,5 +1,6 @@
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import pr_gate
 from pr_gate import LABEL_ACCEPTED, LABEL_NO_VISUAL, ChangedFile, PullRequest, check, linked_issue_numbers, parse_sections
@@ -206,7 +207,7 @@ class LabelTests(unittest.TestCase):
 
 
 class RerunTests(unittest.TestCase):
-    RUNS_PATH = "/actions/workflows/pr-gate.yml/runs?head_sha=abc&event=pull_request_target&per_page=20"
+    RUNS_PATH = "/actions/workflows/pr-gate.yml/runs?head_sha=abc&event=pull_request&per_page=20"
     PULL = {"number": 5, "head": {"sha": "abc"}}
 
     def runs(self, *runs):
@@ -227,6 +228,23 @@ class RerunTests(unittest.TestCase):
         )
         pr_gate.rerun_failed_gate(github, self.PULL)
         self.assertEqual(len(github.calls), 1)
+
+
+class ReadOnlyGateTests(unittest.TestCase):
+    def result(self, raw, pull_request):
+        with patch.object(pr_gate, "load_pull_request", return_value=(raw, pull_request)):
+            return pr_gate.ci_read_only(None, 5)
+
+    def test_draft_and_exempt_prs_are_skipped(self):
+        raw = {"state": "open", "user": {"type": "User"}, "author_association": "NONE", "draft": True}
+        self.assertEqual(self.result(raw, make(body="")), 0)
+        raw.update(draft=False, author_association="COLLABORATOR")
+        self.assertEqual(self.result(raw, make(body="")), 0)
+
+    def test_ready_and_incomplete_prs_are_checked(self):
+        raw = {"state": "open", "user": {"type": "User"}, "author_association": "NONE", "draft": False}
+        self.assertEqual(self.result(raw, make()), 0)
+        self.assertEqual(self.result(raw, make(body="")), 1)
 
 
 if __name__ == "__main__":
