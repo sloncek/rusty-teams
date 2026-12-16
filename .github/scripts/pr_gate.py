@@ -374,12 +374,25 @@ def handle_workflow_run(github: GitHub, event: dict, repository: str) -> int:
     sha = run.get("head_sha", "")
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise ValueError("Invalid workflow head SHA")
+    associated = {item["number"] for item in run.get("pull_requests", []) if "number" in item}
+    head_repo = (run.get("head_repository") or {}).get("full_name", "")
+    head_branch = run.get("head_branch", "")
+    if not associated and (not head_repo or not head_branch):
+        print("::warning::Workflow run has no identifiable pull request")
+        return 0
     failed = False
     for raw in github.paged(f"/commits/{sha}/pulls"):
         base = raw.get("base") or {}
         head = raw.get("head") or {}
         base_repo = (base.get("repo") or {}).get("full_name", "")
         if raw.get("state") != "open" or head.get("sha") != sha or base_repo.lower() != repository.lower():
+            continue
+        if associated and raw["number"] not in associated:
+            continue
+        if not associated and (
+            (head.get("repo") or {}).get("full_name", "").lower() != head_repo.lower()
+            or head.get("ref") != head_branch
+        ):
             continue
         if not run_gate(github, raw["number"], enforce=True):
             failed = True
