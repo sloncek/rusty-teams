@@ -44,6 +44,10 @@ constexpr int kAvErrorEof =
 // requests a keyframe without permanently abandoning hardware acceleration.
 constexpr int kMaxConsecutiveErrors = 10;
 
+// Bound allocations for untrusted video frames (up to 8K UHD).
+constexpr int64_t kMaxDecodedPixels = 7680LL * 4320;
+constexpr int kMaxDecodedDimension = 8192;
+
 // ABI-stable leading headers of FFmpeg structs across libavcodec 59..63 and
 // libavutil 57..61 (FFmpeg 5 through 9 on 64-bit Linux). Verified at runtime
 // during loader initialization before any decoder is advertised.
@@ -596,6 +600,11 @@ bool VaapiVideoDecoderImpl::OpenCodec(bool use_hardware) {
     return false;
   }
 
+  if (api_->av_opt_set_int(codec_ctx_, "max_pixels", kMaxDecodedPixels, 0) < 0) {
+    RTC_LOG(LS_ERROR) << "VA-API decoder: cannot set maximum frame size";
+    return false;
+  }
+
   // Single-threaded submission + low_delay avoids multi-frame pipeline latency
   // in real-time WebRTC calls while VA-API decodes on the GPU.
   api_->av_opt_set_int(codec_ctx_, "threads", use_hardware ? 1 : 2, 0);
@@ -793,7 +802,9 @@ int32_t VaapiVideoDecoderImpl::DrainFrames(const EncodedImage& input_image,
 
     const int width = src_hdr->width;
     const int height = src_hdr->height;
-    if (width <= 0 || height <= 0) {
+    if (width <= 0 || height <= 0 || width > kMaxDecodedDimension ||
+        height > kMaxDecodedDimension ||
+        static_cast<int64_t>(width) * height > kMaxDecodedPixels) {
       api_->av_frame_unref(sw_frame_);
       api_->av_frame_unref(hw_frame_);
       return WEBRTC_VIDEO_CODEC_ERROR;
