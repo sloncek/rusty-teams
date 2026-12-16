@@ -21,6 +21,7 @@ struct XmlText {
     value: String,
     invalid: bool,
     cdata: String,
+    has_cdata: bool,
 }
 
 impl XmlText {
@@ -47,7 +48,12 @@ impl XmlText {
     }
 
     fn push_cdata(&mut self, text: &quick_xml::events::BytesCData<'_>) {
-        self.cdata.push_str(self.value.trim());
+        if self.has_cdata {
+            self.cdata.push_str(&self.value);
+        } else {
+            self.cdata.push_str(self.value.trim_start());
+        }
+        self.has_cdata = true;
         self.value.clear();
         match text.decode() {
             Ok(value) => self.cdata.push_str(&value),
@@ -61,7 +67,11 @@ impl XmlText {
             None
         } else {
             let mut value = text.cdata;
-            value.push_str(text.value.trim());
+            if text.has_cdata {
+                value.push_str(text.value.trim_end());
+            } else {
+                value.push_str(text.value.trim());
+            }
             Some(value)
         }
     }
