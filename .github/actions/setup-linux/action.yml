@@ -18,6 +18,15 @@ runs:
         # (bindgen wants libclang), xkbcommon and fontconfig for GPUI
         # (font lookup via yeslogic-fontconfig-sys),
         # libva enables the hardware video codecs of webrtc-sys.
+        # Hosted runners may include unrelated Microsoft repositories that return 403.
+        # Disable only those source files on GitHub-hosted CI; this build does not use them.
+        if [[ "${RUNNER_ENVIRONMENT:-}" == "github-hosted" ]]; then
+          for source in /etc/apt/sources.list.d/*; do
+            if [[ -f "$source" ]] && grep -qE "https?://packages\.microsoft\.com/" "$source"; then
+              sudo mv "$source" "$RUNNER_TEMP/$(basename "$source").disabled"
+            fi
+          done
+        fi
         sudo apt-get update
         sudo apt-get install --no-install-recommends -y \
           clang mold pkg-config libclang-dev \
