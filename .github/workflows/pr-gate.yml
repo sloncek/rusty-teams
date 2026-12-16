@@ -1,4 +1,4 @@
-# Check PR metadata using trusted base-branch code only. Fork PRs receive a read-only check.
+# PR checks have read-only permissions. Label/comment automation runs trusted base code only.
 name: PR gate
 
 on:
@@ -18,6 +18,25 @@ concurrency:
 jobs:
   gate:
     name: Ready for review
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Check PR metadata
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: python3 -I .github/scripts/pr_gate.py --ci-read-only "$PR_NUMBER"
+
+  automation:
+    name: Update gate labels and comments
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -39,23 +58,3 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
         run: python3 -I .github/scripts/pr_gate.py
-
-  fork-check:
-    name: Ready for review (fork read-only)
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      pull-requests: read
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ github.event.pull_request.base.sha }}
-          persist-credentials: false
-          sparse-checkout: .github/scripts
-      - name: Check PR metadata
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: python3 -I .github/scripts/pr_gate.py --dry-run "$PR_NUMBER"
