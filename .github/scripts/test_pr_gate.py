@@ -256,7 +256,7 @@ class WorkflowRunTests(unittest.TestCase):
             {"number": 2, "state": "open", "head": {"sha": "b" * 40}, "base": {"repo": {"full_name": "me/repo"}}},
             {"number": 3, "state": "open", "head": {"sha": sha}, "base": {"repo": {"full_name": "other/repo"}}},
         ]
-        event = {"workflow_run": {"event": "pull_request", "workflow_id": 10, "head_sha": sha}}
+        event = {"workflow_run": {"event": "pull_request", "workflow_id": 10, "head_sha": sha, "pull_requests": [{"number": 1}, {"number": 2}, {"number": 3}]}}
         with patch.object(github, "paged", return_value=pulls, create=True), patch.object(pr_gate, "run_gate", return_value=True) as gate:
             self.assertEqual(pr_gate.handle_workflow_run(github, event, "me/repo"), 0)
             gate.assert_called_once_with(github, 1, enforce=True)
