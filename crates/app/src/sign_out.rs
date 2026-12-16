@@ -75,10 +75,6 @@ pub fn confirm(state: &Entity<AppState>, window: &mut Window, cx: &mut App) {
     let state = crate::loaded_orgs::call_or_shown(cx).unwrap_or_else(|| state.clone());
     let app = [("app", app_base::APP_NAME)];
     let mut description = tr_with("sign_out.body", &app);
-    #[cfg(target_os = "macos")]
-    if browser::Config::detect().is_ok_and(|config| config.engine == browser::Engine::Safari) {
-        description = format!("{description}\n\n{}", tr("sign_out.safari"));
-    }
     if state.read(cx).in_call() {
         description = format!("{description}\n\n{}", tr("sign_out.in_call"));
     }
@@ -218,6 +214,18 @@ fn remove_account(account: &Account, data_dir: &Path) -> Vec<String> {
                 .into_iter()
                 .map(|error| format!("sign-in browser still running: {error}"))
                 .collect();
+        }
+    }
+    #[cfg(target_os = "macos")]
+    for context in [
+        app_base::account_context::TeamsContext::Work,
+        app_base::account_context::TeamsContext::Personal,
+    ] {
+        let profile = crate::account_session::webkit_profile_path(account, context, None);
+        if profile.exists()
+            && let Err(error) = webview::webkit::WebKitTransport::remove_profile(&profile)
+        {
+            return vec![format!("WebKit profile removal failed: {error}")];
         }
     }
     remove_calendar_credentials(&account_paths(data_dir));

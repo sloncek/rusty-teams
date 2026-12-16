@@ -19,6 +19,8 @@ mod park;
 mod sleep;
 #[cfg(windows)]
 mod transport;
+#[cfg(target_os = "macos")]
+pub mod webkit;
 
 #[cfg(windows)]
 pub use dialog::{DialogEvent, DialogHandle, DialogMode, DialogSpec, NEW_WINDOW_KIND};

@@ -6,7 +6,7 @@ use tokio::sync::Mutex;
 
 use super::{META_USER_ID, TypedEmail};
 
-pub(super) struct SafariIdentity {
+pub(crate) struct SafariIdentity {
     inner: Arc<dyn Transport>,
     store: Arc<store::Store>,
     typed_email: Arc<TypedEmail>,
@@ -15,7 +15,7 @@ pub(super) struct SafariIdentity {
 }
 
 impl SafariIdentity {
-    pub(super) fn new(
+    pub(crate) fn new(
         inner: Arc<dyn Transport>,
         store: Arc<store::Store>,
         typed_email: Arc<TypedEmail>,
@@ -68,13 +68,21 @@ impl SafariIdentity {
 
 fn identity_error() -> Error {
     Error::LoginRequired(
-        "Safari is signed in to a different Microsoft account or its identity could not be verified. Sign in with the intended account in Safari.".into(),
+        "The signed-in Microsoft account differs from the intended account or could not be verified. Sign in with the intended account.".into(),
     )
 }
 
 impl Transport for SafariIdentity {
     fn supports_cdp(&self) -> bool {
         false
+    }
+
+    fn supports_cookie_storage(&self) -> bool {
+        self.inner.supports_cookie_storage()
+    }
+
+    fn hold(&self, app: App, held: bool) {
+        self.inner.hold(app, held);
     }
 
     fn check(&self) -> BoxFuture<'_, Result<()>> {
