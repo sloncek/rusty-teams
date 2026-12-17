@@ -19,7 +19,7 @@ This fork adds:
 - Security hardening for session handling, dependencies and build verification, plus tighter permissions and attribution in PR automation.
 - Apple Silicon app and DMG packaging with verification, and documentation of security and CI reviews.
 
-See [the security report](SECURITY_AUDIT_2026-12-15.md), [WebKit design](docs/decisions/0046-macos-webkit-sign-in.md) and [account design](docs/decisions/0030-accounts-run-side-by-side.md) for details. This branch incorporates upstream fixes for call audio, Bluetooth output changes, session renewal and cross-organization mentions. Changes from upstream are integrated with the fork’s security and WebKit changes. This fork is independent of Microsoft and the upstream maintainers.
+See [the security report](SECURITY_AUDIT_2026-12-15.md), [WebKit design](docs/decisions/0046-macos-webkit-sign-in.md) and [account design](docs/decisions/0030-accounts-run-side-by-side.md) for details. This branch incorporates upstream fixes for call audio, Bluetooth output changes, session renewal, cross-organization mentions and Chromium debugging-pipe isolation. Changes from upstream are integrated with the fork’s security and WebKit changes. This fork is independent of Microsoft and the upstream maintainers.
 
 ## Download and install
 
