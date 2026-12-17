@@ -476,6 +476,7 @@ app_menu:
 sign_out:
   title: "로그아웃하시겠습니까?"
   body: "%{app} 앱이 다시 시작되고 이 장치에서 이 계정의 로그인 정보, 캐시된 채팅, 초안, 앱 설정이 제거됩니다. 채팅은 Teams에 그대로 남아 있습니다."
+  safari: "Safari는 브라우저 세션을 다른 앱과 공유합니다. 이 작업은 Rusty Teams 데이터를 삭제합니다. Safari 로그인도 종료하려면 Safari에서 Microsoft 계정을 별도로 로그아웃하세요."
   in_call: "아직 통화 중입니다. 로그아웃하면 통화가 끊깁니다."
   demo: "데모 모드에서는 로그아웃할 수 없습니다."
   custom_session: "앱을 --database 또는 --endpoint 옵션으로 실행한 경우에는 로그아웃할 수 없습니다."
@@ -2720,6 +2721,8 @@ errors:
     delivery_failed: "전달하지 못했습니다: %{error}"
     exited_with_code: "종료되었습니다(코드 %{code})"
   browser:
+    safari_personal: "Safari에서 개인 계정의 신원을 확인할 수 있을 때까지 개인용 Teams에는 Chrome 또는 Firefox가 필요합니다."
+    safari_named_account: "Safari는 브라우저 프로필을 공유합니다. 이름이 지정된 계정에는 격리된 프로필을 사용하는 Chrome 또는 Firefox가 필요합니다."
     no_browser: "%{endpoint}에 브라우저가 없습니다"
     chrome_not_found: "Chrome을 찾을 수 없습니다: %{error}"
     environment: "Windows 환경을 읽을 수 없습니다: %{error}"

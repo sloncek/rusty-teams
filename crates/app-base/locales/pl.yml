@@ -476,6 +476,7 @@ app_menu:
 sign_out:
   title: "Wylogować się?"
   body: "%{app} uruchomi się ponownie i usunie to konto z tego urządzenia: logowanie, zapisane czaty, wersje robocze i ustawienia aplikacji. Twoje czaty zostają w Teams."
+  safari: "Safari udostępnia sesję przeglądarki innym aplikacjom. Ta operacja usuwa dane Rusty Teams. Aby zakończyć logowanie w Safari, wyloguj się osobno z Microsoft w Safari."
   in_call: "Nadal trwa połączenie. Wylogowanie je zakończy."
   demo: "Wylogowanie nie jest dostępne w trybie demonstracyjnym."
   custom_session: "Wylogowanie nie jest dostępne, gdy aplikacja działa z --database lub --endpoint."
@@ -2720,6 +2721,8 @@ errors:
     delivery_failed: "dostarczanie nie powiodło się: %{error}"
     exited_with_code: "zakończono z kodem %{code}"
   browser:
+    safari_personal: "Teams osobisty wymaga Chrome lub Firefox, dopóki Safari nie będzie mógł zweryfikować tożsamości konta osobistego."
+    safari_named_account: "Safari udostępnia profil przeglądarki. Nazwane konta wymagają Chrome lub Firefox z odizolowanym profilem."
     no_browser: "brak przeglądarki pod %{endpoint}"
     chrome_not_found: "nie znaleziono Chrome: %{error}"
     environment: "nie można odczytać środowiska Windows: %{error}"

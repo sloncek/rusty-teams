@@ -476,6 +476,7 @@ app_menu:
 sign_out:
   title: "Disconnettersi?"
   body: "%{app} si riavvia e rimuove questo account da questo dispositivo: l'accesso, le chat memorizzate nella cache, le bozze e le impostazioni dell'app. Le tue chat restano in Teams."
+  safari: "Safari condivide la sessione del browser con altre app. Questa operazione rimuove i dati di Rusty Teams. Per terminare la sessione in Safari, esci separatamente da Microsoft in Safari."
   in_call: Sei ancora in una chiamata. La disconnessione termina la chiamata.
   demo: La disconnessione non è disponibile in modalità demo.
   custom_session: "La disconnessione non è disponibile quando l'app viene eseguita con --database o --endpoint."
@@ -2720,6 +2721,8 @@ errors:
     delivery_failed: "consegna non riuscita: %{error}"
     exited_with_code: "terminato con codice %{code}"
   browser:
+    safari_personal: "Teams personale richiede Chrome o Firefox finché Safari non può verificare l’identità dell’account personale."
+    safari_named_account: "Safari condivide il profilo del browser. Gli account con nome richiedono Chrome o Firefox con un profilo isolato."
     no_browser: "nessun browser su %{endpoint}"
     chrome_not_found: "Chrome non trovato: %{error}"
     environment: "impossibile leggere l'ambiente Windows: %{error}"
