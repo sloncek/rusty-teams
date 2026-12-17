@@ -216,6 +216,18 @@ fn remove_account(account: &Account, data_dir: &Path) -> Vec<String> {
                 .collect();
         }
     }
+    #[cfg(target_os = "macos")]
+    for context in [
+        app_base::account_context::TeamsContext::Work,
+        app_base::account_context::TeamsContext::Personal,
+    ] {
+        let profile = crate::account_session::webkit_profile_path(account, context, None);
+        if profile.exists()
+            && let Err(error) = webview::webkit::WebKitTransport::remove_profile(&profile)
+        {
+            return vec![format!("WebKit profile removal failed: {error}")];
+        }
+    }
     remove_calendar_credentials(&account_paths(data_dir));
     // Listed after the caches were read: opening one may have left its journal files.
     let mut targets = account_paths(data_dir);
@@ -404,9 +416,12 @@ fn remove(path: &Path) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::time::Instant;
 
-    use super::{account_paths, attempts, custom_session, is_account_entry, remove, remove_all};
+    #[cfg(unix)]
+    use super::remove_all;
+    use super::{account_paths, attempts, custom_session, is_account_entry, remove};
 
     #[test]
     fn counts_the_starts_that_tried() {

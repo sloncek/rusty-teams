@@ -1,3 +1,6 @@
+#[path = "safari_identity.rs"]
+pub(crate) mod safari_identity;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
@@ -18,6 +21,7 @@ const POLL_STEP: Duration = Duration::from_millis(100);
 const CHECK_WAIT: Duration = Duration::from_millis(250);
 const HIDE_POLL: Duration = Duration::from_millis(500);
 const META_EMAIL: &str = "me_email";
+const META_UPN: &str = "me_upn";
 const META_USER_ID: &str = "me_user_id";
 const HIDE_STABLE_CHECKS: u32 = 4;
 /// A refusal sooner than this after a guest window signed in means the window did not help: leave instead.
@@ -86,6 +90,10 @@ fn describe_browser_error(error: &browser::BrowserError) -> String {
         BrowserError::StartTimeout { port, seconds } => tr_with(
             "errors.browser.start_timeout",
             &[("port", &number(port)), ("seconds", &number(seconds))],
+        ),
+        BrowserError::PipeTimeout { seconds } => tr_with(
+            "errors.browser.pipe_timeout",
+            &[("seconds", &number(seconds))],
         ),
         BrowserError::StopTimeout { port, seconds } => tr_with(
             "errors.browser.stop_timeout",
@@ -466,6 +474,16 @@ impl BrowserHost {
         let candidates = account.port_candidates(browser::DEFAULT_PORT);
         let browser = match browser::Config::detect() {
             Ok(config) => {
+                if config.engine == browser::Engine::Safari && account.name().is_some() {
+                    let reason = crate::i18n::tr("errors.browser.safari_named_account");
+                    self.publish_sign_in(BrowserSignInState::Failed(reason.clone()));
+                    return Arc::new(BlockedTransport(reason));
+                }
+                if config.engine == browser::Engine::Safari && personal {
+                    let reason = crate::i18n::tr("errors.browser.safari_personal");
+                    self.publish_sign_in(BrowserSignInState::Failed(reason.clone()));
+                    return Arc::new(BlockedTransport(reason));
+                }
                 let config = account_config(config, account, context);
                 let config = with_own_port(account, config, &candidates);
                 if personal {
@@ -477,7 +495,7 @@ impl BrowserHost {
             Err(error) => {
                 log::warn!("Could not detect Chrome/Chromium on system: {error}");
                 self.publish_sign_in(BrowserSignInState::Failed(describe_browser_error(&error)));
-                return Arc::new(session::CdpTransport::new(&endpoint(candidates[0])));
+                return Arc::new(browser::PipeTransport::without_browser());
             }
         };
         let endpoint = &endpoint(browser.config().port);
@@ -486,6 +504,8 @@ impl BrowserHost {
             let store = store.clone();
             move || login_hint(&|key: &str| store.meta(key), &typed_email)
         });
+        let identity_store = store.clone();
+        let identity_email = self.0.typed_email.clone();
         let meta = move |key: &str| {
             store
                 .meta(key)
@@ -510,7 +530,12 @@ impl BrowserHost {
         let host = self.clone();
         self.publish_sign_in(BrowserSignInState::Opening);
         app_base::runtime::handle().spawn(async move {
-            let first_run = !Path::new(&supervisor_browser.config().profile).exists();
+            let config = supervisor_browser.config();
+            let first_run = if config.engine == browser::Engine::Safari {
+                !config.mode_file.exists()
+            } else {
+                !Path::new(&config.profile).exists()
+            };
             let outcome = if first_run {
                 host.publish_sign_in(BrowserSignInState::Opening);
                 supervisor_browser.login_window().await
@@ -601,7 +626,10 @@ impl BrowserHost {
         });
         let park = ParkClock::new();
         // Parking navigates over a raw CDP transport, so Chromium Work browsers only.
-        if browser.bidi().is_none() && !personal {
+        if browser.bidi().is_none()
+            && browser.config().engine != browser::Engine::Safari
+            && !personal
+        {
             let host = self.clone();
             let on_guest_tenant = move || host.guest_session_tenant().is_some();
             linux_park::spawn(park.clone(), browser.clone(), endpoint, on_guest_tenant);
@@ -612,6 +640,8 @@ impl BrowserHost {
             init_done_rx,
             headless_notify,
             park,
+            identity_store,
+            identity_email,
         ))
     }
 
@@ -644,6 +674,9 @@ fn login_hint<E>(
     typed_email: &TypedEmail,
 ) -> Option<String> {
     let known = |key: &str| meta(key).map(|value| value.filter(|value| !value.is_empty()));
+    if let Ok(Some(upn)) = known(META_UPN) {
+        return Some(upn);
+    }
     let email = known(META_EMAIL).ok()?;
     if email.is_some() {
         return email;
@@ -655,7 +688,7 @@ fn login_hint<E>(
 }
 
 /// The email typed at the cold-start prompt, for as long as it may name the sign-in.
-struct TypedEmail {
+pub(crate) struct TypedEmail {
     email: Mutex<Option<String>>,
     context_path: Option<PathBuf>,
 }
@@ -663,7 +696,11 @@ struct TypedEmail {
 impl TypedEmail {
     /// Empty outside the work path's home org: nobody has checked that Teams Free passes a
     /// `login_hint` on to its sign-in, and the app enters a guest org only after it has signed in.
-    fn new(context_path: Option<PathBuf>, context: TeamsContext, in_guest_org: bool) -> TypedEmail {
+    pub(crate) fn new(
+        context_path: Option<PathBuf>,
+        context: TeamsContext,
+        in_guest_org: bool,
+    ) -> TypedEmail {
         let context_path = context_path.filter(|_| context == TeamsContext::Work && !in_guest_org);
         let email = context_path.as_deref().and_then(|path| {
             let account_context = AccountContext::load(path);
@@ -824,7 +861,7 @@ fn account_config(
     context: TeamsContext,
 ) -> browser::Config {
     let name = match config.engine {
-        browser::Engine::Chromium => context.chrome_profile_name(),
+        browser::Engine::Chromium | browser::Engine::Safari => context.chrome_profile_name(),
         browser::Engine::Firefox => context.firefox_profile_name(),
     };
     config.with_profile_name(&account.scoped(name))
@@ -835,6 +872,11 @@ fn with_own_port(
     config: browser::Config,
     candidates: &[u16],
 ) -> browser::Config {
+    if config.engine == browser::Engine::Safari || !config.listens_on_port() || config.debug_port_requested() {
+        // On the debugging pipe each account's browser is reached through its own pipe: no
+        // port to share out, and none to probe. A port a developer asked for stays theirs.
+        return config;
+    }
     let launcher = browser::SystemLauncher::new(config.clone());
     let fallbacks = account.fallback_ports(browser::DEFAULT_PORT);
     let port = browser::own_port_with_fallbacks(&launcher, candidates, &fallbacks)
@@ -848,6 +890,11 @@ pub(crate) fn account_browser_config(
     context: TeamsContext,
 ) -> Option<browser::Config> {
     let config = browser::Config::detect().ok()?;
+    if config.engine == browser::Engine::Safari
+        && (account.name().is_some() || context == TeamsContext::Personal)
+    {
+        return None;
+    }
     let candidates = account.port_candidates(browser::DEFAULT_PORT);
     Some(with_own_port(
         account,
@@ -858,6 +905,44 @@ pub(crate) fn account_browser_config(
 
 fn endpoint(port: u16) -> String {
     format!("http://127.0.0.1:{port}")
+}
+
+/// A named account needs an isolated browser profile, which Safari cannot provide.
+struct BlockedTransport(String);
+
+impl BlockedTransport {
+    fn error(&self) -> session::Error {
+        session::Error::NoBrowser {
+            endpoint: "Safari".into(),
+            reason: self.0.clone(),
+        }
+    }
+}
+
+impl session::Transport for BlockedTransport {
+    fn check(&self) -> session::BoxFuture<'_, session::Result<()>> {
+        Box::pin(async move { Err(self.error()) })
+    }
+
+    fn open(
+        &self,
+        _app: session::App,
+        _with_events: bool,
+    ) -> session::BoxFuture<'_, session::Result<Option<session::OpenedTab>>> {
+        Box::pin(async move { Err(self.error()) })
+    }
+
+    fn wake(&self, _app: session::App) -> session::BoxFuture<'_, session::Result<()>> {
+        Box::pin(async move { Err(self.error()) })
+    }
+
+    fn diagnose(&self) -> session::BoxFuture<'_, session::Result<session::Diagnosis>> {
+        Box::pin(async move { Err(self.error()) })
+    }
+
+    fn supports_cdp(&self) -> bool {
+        false
+    }
 }
 
 struct LinuxTransport {
@@ -875,9 +960,21 @@ impl LinuxTransport {
         init_done: watch::Receiver<bool>,
         headless_notify: Arc<Notify>,
         park: Arc<ParkClock>,
+        store: Arc<store::Store>,
+        typed_email: Arc<TypedEmail>,
     ) -> Self {
+        let inner = browser::session_transport(&browser, endpoint);
+        let inner = if browser.config().engine == browser::Engine::Safari {
+            Arc::new(safari_identity::SafariIdentity::new(
+                inner,
+                store,
+                typed_email,
+            )) as Arc<dyn session::Transport>
+        } else {
+            inner
+        };
         LinuxTransport {
-            inner: browser::session_transport(&browser, endpoint),
+            inner,
             browser,
             init_done,
             headless_notify,
@@ -1066,6 +1163,25 @@ mod tests {
         assert_eq!(
             hint(&[(META_EMAIL, "grace@contoso.example")], &work).as_deref(),
             Some("grace@contoso.example")
+        );
+        assert_eq!(
+            hint(
+                &[
+                    (META_EMAIL, "grace.hopper@contoso.example"),
+                    (META_UPN, "ghopper@contoso.example"),
+                ],
+                &work
+            )
+            .as_deref(),
+            Some("ghopper@contoso.example")
+        );
+        assert_eq!(
+            hint(
+                &[(META_EMAIL, "grace.hopper@contoso.example"), (META_UPN, ""),],
+                &work
+            )
+            .as_deref(),
+            Some("grace.hopper@contoso.example")
         );
         assert_eq!(hint(&[], &typed_email(TeamsContext::Work, true)), None);
         assert_eq!(hint(&[], &typed_email(TeamsContext::Personal, false)), None);

@@ -356,7 +356,7 @@ pub(super) async fn create_offer(
         CAMERA_MID,
         Some(ONE_TO_ONE_SHARE_MID),
         RemoteSends::default(),
-        &offer.to_string(),
+        &crate::sdp::with_teams_red_payload(&offer.to_string()),
     );
     let description = parse_sdp(&browser_offer, SdpType::Offer)?;
     peer.set_local_description(description)
@@ -731,7 +731,7 @@ pub(super) async fn build_same_peer_offer(
         })
         .await
         .map_err(|error| Error::Webrtc(error.to_string()))?;
-    let offer_text = offer.to_string();
+    let offer_text = crate::sdp::with_teams_red_payload(&offer.to_string());
     let share_mid = own_share_mid.or_else(|| share_mid_in(&offer_text));
     let remote = RemoteSends::of(peer, camera_mid, share_mid.as_deref(), held_camera_mid);
     let text = directions_for(
@@ -1400,7 +1400,7 @@ mod re_offer_tests {
     }
 
     /// The caller's sharing line, on and then off (synthetic values).
-    const REMOTE_SHARE: &str = "m=video 1234 RTP/SAVP 107 99\r\nc=IN IP4 192.0.2.1\r\na=mid:video_2\r\na=sendonly\r\na=label:applicationsharing-video\r\na=rtpmap:107 H264/90000\r\na=rtpmap:99 rtx/90000\r\na=fmtp:99 apt=107\r\na=ssrc:99001 cname:remote-share\r\n";
+    const REMOTE_SHARE: &str = "m=video 1234 RTP/SAVP 107 99\r\nc=IN IP4 192.0.2.1\r\na=mid:video_2\r\na=sendonly\r\na=label:applicationsharing-video\r\na=rtpmap:107 H264/90000\r\na=fmtp:107 profile-level-id=42C02A;packetization-mode=1;max-mbps=3600;max-fs=240;max-br=208;max-fps=1500\r\na=rtpmap:99 rtx/90000\r\na=fmtp:99 apt=107\r\na=ssrc:99001 cname:remote-share\r\n";
 
     impl IncomingDirectCall {
         async fn receive(&mut self, offer: &str) {

@@ -197,6 +197,10 @@ impl Session {
     }
 
     /// Requests with credentials to a host outside [`crate::trusted_url::MICROSOFT_HOSTS`] answer status 0 and are never sent.
+    /// An anonymous request that carries a body token is refused the same way: the host check is
+    /// skipped for anonymous requests, and the page inserts each body token whatever the host is.
+    /// So is a request whose token placeholder does not occur exactly once
+    /// ([`Request::token_placeholders_unambiguous`]).
     pub async fn batch(&self, requests: &[Request], scope: &Scope) -> Result<Vec<ApiResponse>> {
         self.batch_with(requests, scope, None).await
     }
@@ -220,7 +224,15 @@ impl Session {
         let mut results: Vec<Option<ApiResponse>> = vec![None; requests.len()];
         let mut pending: Vec<usize> = Vec::with_capacity(requests.len());
         for (index, request) in requests.iter().enumerate() {
-            if request.anonymous || may_carry_credentials(&request.url) {
+            // Anonymous skips the host check, so it may only stay anonymous while no token rides in the body.
+            let allowed = if request.anonymous {
+                request.body_tokens.is_empty()
+            } else {
+                may_carry_credentials(&request.url)
+            };
+            if !request.token_placeholders_unambiguous() {
+                results[index] = Some(refused_ambiguous_placeholder());
+            } else if allowed {
                 pending.push(index);
             } else {
                 results[index] = Some(refused_untrusted_host());
@@ -747,6 +759,17 @@ fn refused_untrusted_host() -> ApiResponse {
     }
 }
 
+/// Keep in step with `ambiguousPlaceholder` in assets/fetch.js, which refuses the same requests.
+const AMBIGUOUS_PLACEHOLDER: &str = "refused: a token placeholder must occur exactly once";
+
+fn refused_ambiguous_placeholder() -> ApiResponse {
+    ApiResponse {
+        status: 0,
+        body: Value::String(AMBIGUOUS_PLACEHOLDER.into()),
+        retry_after: None,
+    }
+}
+
 fn native_http(config: &SessionConfig) -> Option<Arc<NativeHttp>> {
     config
         .native_http
@@ -820,6 +843,52 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(answers[0].status, 0);
+    }
+
+    #[tokio::test]
+    async fn an_anonymous_request_with_a_body_token_is_refused() {
+        let session =
+            Session::with_transport(Arc::new(HoldRecorder::default()), SessionConfig::default())
+                .await
+                .unwrap();
+        let mut request = Request::with_body(
+            Method::Post,
+            "https://upload.example.com/session",
+            json!({"data": "{{token}}"}),
+        )
+        .with_body_token(
+            "https://graph.microsoft.com",
+            "Files.ReadWrite",
+            "{{token}}",
+        );
+        request.anonymous = true;
+        let answers = session
+            .batch(&[request], &Scope::graph("Files.ReadWrite"))
+            .await
+            .unwrap();
+        assert_eq!(answers[0].status, 0);
+    }
+
+    #[tokio::test]
+    async fn a_body_token_placeholder_copied_into_the_data_is_refused() {
+        let session =
+            Session::with_transport(Arc::new(HoldRecorder::default()), SessionConfig::default())
+                .await
+                .unwrap();
+        // A bot's card can carry the placeholder in its own data; the page would fill that copy too.
+        let request = Request::with_body(
+            Method::Post,
+            "https://teams.cloud.microsoft/api/chatsvc/emea/v1/agents/28%3Abot/invoke",
+            json!({"value": {"action": {"data": {"x": "@@t@@"}}}, "userAadToken": "@@t@@"}),
+        )
+        .with_body_token(
+            "https://api.spaces.skype.com",
+            "user_impersonation",
+            "@@t@@",
+        );
+        let answers = session.batch(&[request], &Scope::graph("x")).await.unwrap();
+        assert_eq!(answers[0].status, 0);
+        assert_eq!(answers[0].body, AMBIGUOUS_PLACEHOLDER);
     }
 
     #[tokio::test]
