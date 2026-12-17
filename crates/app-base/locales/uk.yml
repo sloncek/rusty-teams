@@ -474,6 +474,7 @@ app_menu:
   menu_view: "Вигляд"
   menu_window: "Вікно"
 sign_out:
+  safari: "Safari ділиться сеансом браузера з іншими застосунками. Ця дія видаляє дані Rusty Teams. Щоб завершити сеанс у Safari, окремо вийдіть із Microsoft у Safari."
   title: "Вийти?"
   body: "%{app} перезапуститься й видалить цей обліковий запис із пристрою: дані входу, кешовані чати, чернетки й налаштування застосунку. Ваші чати залишаться в Teams."
   in_call: "Ви ще у виклику. Вихід завершить виклик."
@@ -2720,6 +2721,8 @@ errors:
     delivery_failed: "не вдалося доставити: %{error}"
     exited_with_code: "завершено з кодом %{code}"
   browser:
+    safari_personal: "Для особистого Teams потрібен Chrome або Firefox, доки Safari не зможе підтвердити особу користувача особистого облікового запису."
+    safari_named_account: "Safari використовує спільний профіль браузера. Для іменованих облікових записів потрібен Chrome або Firefox з ізольованим профілем."
     no_browser: "немає браузера на %{endpoint}"
     chrome_not_found: "chrome не знайдено: %{error}"
     environment: "не вдалося прочитати середовище Windows: %{error}"
