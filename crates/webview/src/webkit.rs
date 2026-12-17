@@ -255,6 +255,14 @@ impl WebKitTransport {
                 .trim(),
         )
         .map_err(|_| failure())?;
+        Self::remove_profile_identifier(id)?;
+        std::fs::remove_file(file).map_err(|_| failure())?;
+        let _ = std::fs::remove_dir(path);
+        Ok(())
+    }
+
+    /// Remove WebKit-owned storage for a validated identifier. Marker cleanup follows only on success.
+    pub fn remove_profile_identifier(id: Uuid) -> Result<()> {
         let status = Command::new(std::env::current_exe().map_err(|_| failure())?)
             .arg("--webkit-remove")
             .arg(id.to_string())
@@ -263,8 +271,6 @@ impl WebKitTransport {
         if !status.success() {
             return Err(failure());
         }
-        std::fs::remove_file(file).map_err(|_| failure())?;
-        let _ = std::fs::remove_dir(path);
         Ok(())
     }
 }

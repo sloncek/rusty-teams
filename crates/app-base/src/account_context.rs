@@ -8,6 +8,93 @@ use serde::{Deserialize, Serialize};
 use store::account::Account;
 
 pub const CONTEXT_FILE: &str = "account-context.json";
+/// One-process request to show the account picker without clearing the current profile.
+pub const SWITCH_ACCOUNT_PROMPT_ENV: &str = "RUSTY_TEAMS_SWITCH_ACCOUNT_PROMPT";
+/// Expected email for a temporary, in-memory WebKit sign-in verification.
+pub const SWITCH_ACCOUNT_VERIFY_ENV: &str = "RUSTY_TEAMS_SWITCH_ACCOUNT_VERIFY";
+/// UUID of the isolated WebKit profile used for an explicit sign-in attempt.
+pub const SWITCH_ACCOUNT_PROFILE_ENV: &str = "RUSTY_TEAMS_SWITCH_ACCOUNT_PROFILE";
+
+pub fn switch_profile_path(account: &Account, attempt: &str) -> Option<PathBuf> {
+    if attempt.len() != 36 || !attempt.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
+        return None;
+    }
+    account
+        .data_local_dir()
+        .map(|root| root.join(format!("WebKit-attempt-{attempt}")))
+}
+/// Remember the verified work scope for launches without an explicit account.
+#[cfg(any(target_os = "macos", test))]
+const DEFAULT_LAUNCH_FILE: &str = "default-launch-account";
+/// Passed only across app-initiated relaunches of the default-launch instance.
+#[cfg(target_os = "macos")]
+pub const DEFAULT_LAUNCH_LINEAGE_ENV: &str = "RUSTY_TEAMS_DEFAULT_LAUNCH_LINEAGE";
+
+#[cfg(any(target_os = "macos", test))]
+pub fn default_launch_account() -> std::io::Result<Option<String>> {
+    let root = Account::default()
+        .data_local_dir()
+        .ok_or_else(|| std::io::Error::other("account data directory unavailable"))?;
+    default_launch_account_in(&root)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn default_launch_account_in(root: &std::path::Path) -> std::io::Result<Option<String>> {
+    match std::fs::read_to_string(root.join(DEFAULT_LAUNCH_FILE)) {
+        Ok(name) => {
+            Account::named(&name).map_err(std::io::Error::other)?;
+            Ok(Some(name))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub fn save_default_launch_account(account: &Account) -> std::io::Result<()> {
+    let root = Account::default()
+        .data_local_dir()
+        .ok_or_else(|| std::io::Error::other("account data directory unavailable"))?;
+    save_default_launch_account_in(&root, account)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn save_default_launch_account_in(
+    root: &std::path::Path,
+    account: &Account,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let target = root.join(DEFAULT_LAUNCH_FILE);
+    let Some(name) = account.name() else {
+        return match std::fs::remove_file(target) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        };
+    };
+    Account::named(name).map_err(std::io::Error::other)?;
+    std::fs::create_dir_all(root)?;
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(std::io::Error::other)?
+        .as_nanos();
+    let temp = root.join(format!(".default-launch-{}-{nonce}", std::process::id()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temp)?;
+    let result = (|| {
+        file.write_all(name.as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(&temp, target)
+    })();
+    let _ = std::fs::remove_file(temp);
+    result
+}
+
 /// One-shot flag written by «switch account». Without it the Work browser profile from the
 /// previous sign-in is detected on the next cold start and the email prompt never appears.
 const SKIP_PROFILE_DETECTION_FILE: &str = "switch-account-skip-profile-detection";
@@ -588,5 +675,31 @@ mod tests {
             load_or_detect_existing_in(&context_path, Some(&profile_root), None),
             Some(account)
         );
+    }
+}
+
+#[cfg(test)]
+mod default_launch_tests {
+    use super::*;
+
+    #[test]
+    fn remembers_named_scope_and_clears_for_default() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(default_launch_account_in(root.path()).unwrap(), None);
+        let named = Account::named("auto-test").unwrap();
+        save_default_launch_account_in(root.path(), &named).unwrap();
+        assert_eq!(
+            default_launch_account_in(root.path()).unwrap().as_deref(),
+            Some("auto-test")
+        );
+        save_default_launch_account_in(root.path(), &Account::default()).unwrap();
+        assert_eq!(default_launch_account_in(root.path()).unwrap(), None);
+    }
+
+    #[test]
+    fn rejects_invalid_launch_scope() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join(DEFAULT_LAUNCH_FILE), "../outside").unwrap();
+        assert!(default_launch_account_in(root.path()).is_err());
     }
 }

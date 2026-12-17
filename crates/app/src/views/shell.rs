@@ -1558,7 +1558,7 @@ impl Render for AppShell {
                 render_connection_banner(
                     banner,
                     cx.listener(|this, _, _, cx| {
-                        this.state.update(cx, |state, _| {
+                        this.state.update(cx, |state, cx| {
                             #[cfg(any(target_os = "linux", target_os = "macos"))]
                             {
                                 let signing_in = matches!(
@@ -1570,6 +1570,11 @@ impl Render for AppShell {
                                     crate::browser_sign_in::BrowserSignInState::AwaitingSignIn
                                 );
                                 if signing_in {
+                                    #[cfg(target_os = "macos")]
+                                    if state.mode.managed_webkit {
+                                        state.switch_account(cx);
+                                        return;
+                                    }
                                     if let Some(browser) = &state.browser {
                                         browser.open_login_window(true);
                                     }

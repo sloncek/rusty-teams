@@ -63,7 +63,17 @@ impl AccountSession {
         // Work browser profile (WebView2 folder on Windows, managed Chromium on Linux/macOS), ask
         // for an email before opening any browser/backend.
         let mut needs_email_prompt = false;
-        let account_context = if arguments.demo {
+        let verifying_switch = cfg!(target_os = "macos")
+            && std::env::var_os(app_base::account_context::SWITCH_ACCOUNT_VERIFY_ENV).is_some();
+        let account_context = if cfg!(target_os = "macos")
+            && std::env::var_os(app_base::account_context::SWITCH_ACCOUNT_PROMPT_ENV).is_some()
+            && !arguments.demo
+        {
+            needs_email_prompt = true;
+            AccountContext::default()
+        } else if verifying_switch {
+            AccountContext::default()
+        } else if arguments.demo {
             AccountContext {
                 context: if arguments.demo_personal {
                     TeamsContext::Personal
@@ -113,6 +123,12 @@ impl AccountSession {
             demo_sync: arguments.demo_sync,
             context,
             needs_email_prompt,
+            default_launch_lineage: arguments.default_launch_lineage,
+            managed_webkit: cfg!(target_os = "macos")
+                && !arguments.demo
+                && arguments.endpoint.is_none()
+                && arguments.database.is_none()
+                && context == TeamsContext::Work,
             demo_downloads: true,
         };
         #[cfg(windows)]
@@ -122,7 +138,11 @@ impl AccountSession {
                 true,
             );
         }
-        let mut orgs = if arguments.demo || context == TeamsContext::Personal {
+        let mut orgs = if arguments.demo
+            || verifying_switch
+            || needs_email_prompt
+            || context == TeamsContext::Personal
+        {
             Orgs::default()
         } else {
             Orgs::path(&account)
@@ -131,7 +151,31 @@ impl AccountSession {
         };
         let start_org = orgs.active_guest().cloned();
         orgs.active = None;
-        let store = if arguments.demo {
+        let store = if verifying_switch {
+            // Never expose the target cache to the UI or backend before /me verification.
+            let temporary = Store::open_in_memory().expect("in-memory store");
+            let path = data_path(&account, app_base::orgs::HOME_DATABASE);
+            if path.exists() {
+                match Store::read_meta_from_path(&path, "me_user_id") {
+                    Ok(Some(id)) => temporary
+                        .set_meta("me_user_id", &id)
+                        .expect("copy cached identity"),
+                    Ok(None) => (),
+                    Err(error) => {
+                        app_base::diagnostics::record(format!(
+                            "cannot read cached account identity: {error}"
+                        ));
+                        // Fail closed until the existing cache can be checked.
+                        temporary
+                            .set_meta("me_user_id", "!unreadable-cache!")
+                            .expect("mark unreadable identity");
+                    }
+                }
+            }
+            temporary
+        } else if needs_email_prompt {
+            Store::open_in_memory().expect("in-memory store")
+        } else if arguments.demo {
             let store = Store::open_in_memory().expect("in-memory store");
             if arguments.demo_personal {
                 crate::demo::seed_personal(&store);
@@ -262,18 +306,34 @@ impl AccountSession {
     fn transport(&self, arguments: &Arguments) -> Arc<dyn session::Transport> {
         #[cfg(target_os = "macos")]
         if arguments.endpoint.is_none() && self.context == TeamsContext::Work {
-            let profile =
-                webkit_profile_path(&self.account, self.context, arguments.database.as_deref());
+            let profile = match std::env::var(app_base::account_context::SWITCH_ACCOUNT_PROFILE_ENV)
+            {
+                Ok(attempt)
+                    if std::env::var_os(app_base::account_context::SWITCH_ACCOUNT_VERIFY_ENV)
+                        .is_some() =>
+                {
+                    app_base::account_context::switch_profile_path(&self.account, &attempt)
+                        .expect("valid switch profile")
+                }
+                _ => {
+                    webkit_profile_path(&self.account, self.context, arguments.database.as_deref())
+                }
+            };
             let apps = match self.context {
                 TeamsContext::Work => &session::App::ALL[..],
                 TeamsContext::Personal => &session::App::PERSONAL[..],
             };
             let transport = webview::webkit::WebKitTransport::start(&profile, apps);
-            let email = Arc::new(crate::linux_browser::TypedEmail::new(
-                AccountContext::path(&self.account),
-                self.context,
-                false,
-            ));
+            let email = Arc::new(
+                match std::env::var(app_base::account_context::SWITCH_ACCOUNT_VERIFY_ENV) {
+                    Ok(email) => crate::linux_browser::TypedEmail::for_switch(email),
+                    Err(_) => crate::linux_browser::TypedEmail::new(
+                        AccountContext::path(&self.account),
+                        self.context,
+                        false,
+                    ),
+                },
+            );
             return Arc::new(crate::linux_browser::safari_identity::SafariIdentity::new(
                 transport,
                 self.store.clone(),
