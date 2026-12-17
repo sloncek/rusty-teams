@@ -22,9 +22,11 @@ app="$mount/Rusty Teams.app"
   exit 1
 }
 plist="$app/Contents/Info.plist"
-[[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")" == org.rusty-teams.teams ]]
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")" == app.rusty-teams.teams ]] || {
+  echo 'Unexpected bundle identifier' >&2; exit 1;
+}
 binary="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist")"
-[[ "$binary" != */* && -n "$binary" ]]
-[[ "$(lipo -archs "$app/Contents/MacOS/$binary")" == "$expected_arch" ]]
+[[ "$binary" != */* && -n "$binary" ]] || { echo 'Invalid executable name' >&2; exit 1; }
+[[ "$(lipo -archs "$app/Contents/MacOS/$binary")" == "$expected_arch" ]] || { echo 'Unexpected architecture' >&2; exit 1; }
 codesign --verify --deep --strict --verbose=2 "$app"
 echo "Verified $image ($expected_arch)"
