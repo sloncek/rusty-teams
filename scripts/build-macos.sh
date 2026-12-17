@@ -85,6 +85,10 @@ mkdir -p "$outputDirectory"
 app="$outputDirectory/Rusty Teams.app"
 binary="$(basename "$output")"
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$repoRoot/Cargo.toml" | head -1)"
+# Apple bundle versions contain numeric components; the full SemVer remains in Cargo.
+bundleVersion="${version%%-*}"
+bundleVersion="${bundleVersion%%+*}"
+[[ "$bundleVersion" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid bundle version: $version" >&2; exit 1; }
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$output" "$app/Contents/MacOS/$binary"
@@ -106,9 +110,9 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>$version</string>
+    <string>$bundleVersion</string>
     <key>CFBundleVersion</key>
-    <string>$version</string>
+    <string>$bundleVersion</string>
     <key>LSMinimumSystemVersion</key>
     <string>$MACOSX_DEPLOYMENT_TARGET</string>
     <key>NSHighResolutionCapable</key>
