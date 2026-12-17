@@ -227,6 +227,18 @@ jobs:
           name: teams-macos
           path: target/aarch64-apple-darwin/release/teams-macos.zip
 
+      - name: Package and verify Apple Silicon DMG
+        run: |
+          release_dir=target/aarch64-apple-darwin/release
+          bash scripts/package-macos-dmg.sh "$release_dir/Rusty Teams.app" "$release_dir/teams-macos-arm64.dmg"
+          bash scripts/macos/verify-dmg.sh "$release_dir/teams-macos-arm64.dmg"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: teams-macos-dmg
+          path: target/aarch64-apple-darwin/release/teams-macos-arm64.dmg
+          if-no-files-found: error
+
   release:
     name: Release
     needs: [linux, windows, windows-arm, macos]
@@ -299,6 +311,7 @@ jobs:
           take dist/teams-windows-amd64/teams.exe "release/rusty-teams-$ver-windows-amd64.exe" "windows-amd64"
           take dist/teams-windows-arm64/teams.exe "release/rusty-teams-$ver-windows-arm64.exe" "windows-arm64"
           take dist/teams-macos/teams-macos.zip "release/rusty-teams-$ver-macos-arm64.zip" "macos"
+          take dist/teams-macos-dmg/teams-macos-arm64.dmg "release/rusty-teams-$ver-macos-arm64.dmg" "macos-dmg"
           shopt -s nullglob
           packages=(dist/teams-linux-packages/*)
           if (( ${#packages[@]} )); then
@@ -384,6 +397,7 @@ jobs:
           files: release/*
           body_path: ${{ runner.temp }}/notes.md
           prerelease: ${{ contains(github.ref_name, '-') }}
+          draft: ${{ contains(github.ref_name, '-alpha.') }}
 
       # Points the Homebrew cask (Casks/rusty-teams.rb) at a stable release. Never moves it back.
       - name: Update Homebrew cask
