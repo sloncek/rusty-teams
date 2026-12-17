@@ -474,6 +474,7 @@ app_menu:
   menu_view: Görünüm
   menu_window: Pencere
 sign_out:
+  safari: "Safari, tarayıcı oturumunu diğer uygulamalarla paylaşır. Bu işlem Rusty Teams verilerini kaldırır. Safari oturumunu sonlandırmak için Safari üzerinden Microsoft oturumunu ayrıca kapatın."
   title: Oturum kapatılsın mı?
   body: "%{app} yeniden başlar ve bu hesabı bu cihazdan kaldırır: oturum, önbelleğe alınmış sohbetler, taslaklar ve uygulama ayarları. Sohbetleriniz Teams'te kalır."
   in_call: Hâlâ bir aramadasınız. Oturumu kapatmak aramayı sonlandırır.
@@ -2720,6 +2721,8 @@ errors:
     delivery_failed: "teslim başarısız oldu: %{error}"
     exited_with_code: "%{code} koduyla çıktı"
   browser:
+    safari_personal: "Safari kişisel hesabın kimliğini doğrulayabilene kadar kişisel Teams için Chrome veya Firefox gerekir."
+    safari_named_account: "Safari tarayıcı profilini paylaşır. Adlandırılmış hesaplar için yalıtılmış bir profille Chrome veya Firefox gerekir."
     no_browser: "%{endpoint} üzerinde tarayıcı yok"
     chrome_not_found: "chrome bulunamadı: %{error}"
     environment: "Windows ortamı okunamıyor: %{error}"
