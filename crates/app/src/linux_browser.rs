@@ -686,6 +686,14 @@ pub(crate) struct TypedEmail {
 }
 
 impl TypedEmail {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn for_switch(email: String) -> Self {
+        Self {
+            email: Mutex::new(Some(email)),
+            context_path: None,
+        }
+    }
+
     /// Empty outside the work path's home org: nobody has checked that Teams Free passes a
     /// `login_hint` on to its sign-in, and the app enters a guest org only after it has signed in.
     pub(crate) fn new(

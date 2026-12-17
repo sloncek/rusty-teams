@@ -72,6 +72,8 @@ struct Arguments {
     /// Live personal Teams Free path (`teams.live.com`).
     personal: bool,
     account: Option<String>,
+    /// Whether this instance originated from the ordinary default launch.
+    default_launch_lineage: bool,
     read_only: bool,
     database: Option<PathBuf>,
     endpoint: Option<String>,
@@ -83,6 +85,21 @@ struct Arguments {
     autostart: bool,
     demo_sync: Option<Duration>,
     remote_command: Option<RemoteCommand>,
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn default_launch_lineage(
+    explicit_account: bool,
+    eligible: bool,
+    relaunch: bool,
+    inherited: bool,
+) -> bool {
+    eligible
+        && if relaunch {
+            inherited
+        } else {
+            !explicit_account
+        }
 }
 
 fn parse_arguments(input: impl IntoIterator<Item = String>) -> Result<Arguments, String> {
@@ -205,7 +222,49 @@ fn main() {
             std::process::exit(2);
         }
     };
-    if let Some(account) = &arguments.account
+    #[cfg(target_os = "macos")]
+    let arguments = {
+        let mut arguments = arguments;
+        arguments.default_launch_lineage = default_launch_lineage(
+            arguments.account.is_some(),
+            !arguments.demo
+                && !arguments.personal
+                && arguments.database.is_none()
+                && arguments.endpoint.is_none(),
+            std::env::var_os(updater::RELAUNCH_ENV).is_some(),
+            std::env::var_os(app_base::account_context::DEFAULT_LAUNCH_LINEAGE_ENV).as_deref()
+                == Some(std::ffi::OsStr::new("1")),
+        );
+        arguments
+    };
+    #[cfg(target_os = "macos")]
+    let automatic_account = if arguments.account.is_none()
+        && !arguments.demo
+        && !arguments.personal
+        && arguments.database.is_none()
+        && arguments.endpoint.is_none()
+        && std::env::var_os(updater::RELAUNCH_ENV).is_none()
+        && std::env::var_os(app_base::account_context::SWITCH_ACCOUNT_PROMPT_ENV).is_none()
+        && std::env::var_os(app_base::account_context::SWITCH_ACCOUNT_VERIFY_ENV).is_none()
+    {
+        match app_base::account_context::default_launch_account() {
+            Ok(account) => account,
+            Err(error) => {
+                eprintln!(
+                    "Cannot read the default account selection: {error}. Use --account to select a scope explicitly."
+                );
+                std::process::exit(2);
+            }
+        }
+    } else {
+        None
+    };
+    #[cfg(not(target_os = "macos"))]
+    let automatic_account: Option<String> = None;
+    if let Some(account) = arguments
+        .account
+        .as_deref()
+        .or(automatic_account.as_deref())
         && let Err(error) = store::account::select(account)
     {
         eprintln!("{error}");
@@ -558,5 +617,21 @@ mod tests {
         assert!(arguments.demo && arguments.read_only && arguments.autostart);
         assert_eq!(arguments.remote_command, Some(RemoteCommand::EchoCall));
         assert!(parse(&[]).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod default_launch_lineage_tests {
+    use super::default_launch_lineage;
+
+    #[test]
+    fn only_default_launch_and_its_reexecs_update_the_global_selection() {
+        assert!(default_launch_lineage(false, true, false, false));
+        assert!(!default_launch_lineage(true, true, false, true));
+        assert!(default_launch_lineage(true, true, true, true));
+        assert!(default_launch_lineage(false, true, true, true));
+        assert!(!default_launch_lineage(true, true, true, false));
+        assert!(!default_launch_lineage(false, false, false, false));
+        assert!(!default_launch_lineage(true, false, true, true));
     }
 }

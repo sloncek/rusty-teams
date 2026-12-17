@@ -1,4 +1,6 @@
 pub mod absence_notice;
+#[cfg(any(target_os = "macos", test))]
+mod account_switch;
 pub mod activity;
 pub mod agent_api;
 pub mod agents;

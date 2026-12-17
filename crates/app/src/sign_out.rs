@@ -137,13 +137,16 @@ fn restart(state: &Entity<AppState>, cx: &mut App) {
             }
             std::fs::write(&marker, b"")?;
             let spawned = std::env::current_exe().and_then(|exe| {
-                std::process::Command::new(exe)
+                let mut command = std::process::Command::new(exe);
+                command
                     .args(app_base::start_flags::current_restart_arguments())
                     .env(
                         app_base::updater::RELAUNCH_ENV,
                         std::process::id().to_string(),
-                    )
-                    .spawn()
+                    );
+                #[cfg(target_os = "macos")]
+                app_base::start_flags::configure_restart_lineage(&mut command);
+                command.spawn()
             });
             // Without the new process nobody would finish the sign-out, and the next manual
             // start would remove the account unasked: take the marker back.
@@ -217,16 +220,8 @@ fn remove_account(account: &Account, data_dir: &Path) -> Vec<String> {
         }
     }
     #[cfg(target_os = "macos")]
-    for context in [
-        app_base::account_context::TeamsContext::Work,
-        app_base::account_context::TeamsContext::Personal,
-    ] {
-        let profile = crate::account_session::webkit_profile_path(account, context, None);
-        if profile.exists()
-            && let Err(error) = webview::webkit::WebKitTransport::remove_profile(&profile)
-        {
-            return vec![format!("WebKit profile removal failed: {error}")];
-        }
+    if let Err(error) = remove_webkit_profiles(data_dir) {
+        return vec![format!("WebKit profile removal failed: {error}")];
     }
     remove_calendar_credentials(&account_paths(data_dir));
     // Listed after the caches were read: opening one may have left its journal files.
@@ -578,5 +573,137 @@ mod tests {
         assert!(!free.exists());
         let left: Vec<_> = left.into_iter().map(|(path, _)| path).collect();
         assert_eq!(left, [inside]);
+    }
+}
+
+/// Only inspect profile markers in the directories created by this application.
+/// A malformed or inaccessible marker stops cleanup so the sign-out can retry.
+#[cfg(any(target_os = "macos", test))]
+fn webkit_profile_markers(
+    root: &Path,
+) -> std::io::Result<std::collections::BTreeMap<uuid::Uuid, Vec<PathBuf>>> {
+    use std::collections::BTreeMap;
+    use std::io::{self, ErrorKind};
+    let mut profiles: BTreeMap<uuid::Uuid, Vec<PathBuf>> = BTreeMap::new();
+    let mut directories = vec![
+        (root.join("WebKit-work"), true),
+        (root.join("WebKit-personal"), false),
+    ];
+    for entry in std::fs::read_dir(root)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if let Some(attempt) = name.strip_prefix("WebKit-attempt-") {
+            uuid::Uuid::parse_str(attempt).map_err(io::Error::other)?;
+            directories.push((entry.path(), false));
+        }
+    }
+    for (directory, backups) in directories {
+        let metadata = match std::fs::symlink_metadata(&directory) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        if !metadata.file_type().is_dir() {
+            return Err(io::Error::other(
+                "WebKit profile directory is not a directory",
+            ));
+        }
+        for entry in std::fs::read_dir(&directory)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let is_backup = backups && name.starts_with("profile-id.previous-");
+            if name != "profile-id" && !is_backup {
+                continue;
+            }
+            if is_backup {
+                uuid::Uuid::parse_str(name.trim_start_matches("profile-id.previous-"))
+                    .map_err(io::Error::other)?;
+            }
+            if !entry.file_type()?.is_file() {
+                return Err(io::Error::other(
+                    "WebKit profile marker is not a regular file",
+                ));
+            }
+            let id = uuid::Uuid::parse_str(std::fs::read_to_string(entry.path())?.trim())
+                .map_err(io::Error::other)?;
+            profiles.entry(id).or_default().push(entry.path());
+        }
+    }
+    Ok(profiles)
+}
+
+#[cfg(target_os = "macos")]
+fn remove_webkit_profiles(root: &Path) -> std::io::Result<()> {
+    for (id, markers) in webkit_profile_markers(root)? {
+        webview::webkit::WebKitTransport::remove_profile_identifier(id)
+            .map_err(std::io::Error::other)?;
+        // Keep every marker until the native removal succeeds.
+        for marker in markers {
+            std::fs::remove_file(&marker)?;
+            if let Some(parent) = marker.parent() {
+                let _ = std::fs::remove_dir(parent);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod webkit_marker_tests {
+    use super::webkit_profile_markers;
+
+    #[test]
+    fn enumerates_and_deduplicates_only_owned_profile_markers() {
+        let root = tempfile::tempdir().unwrap();
+        let id = uuid::Uuid::new_v4();
+        let other = uuid::Uuid::new_v4();
+        let work = root.path().join("WebKit-work");
+        let attempt = root
+            .path()
+            .join(format!("WebKit-attempt-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&attempt).unwrap();
+        std::fs::write(work.join("profile-id"), id.to_string()).unwrap();
+        std::fs::write(
+            work.join(format!("profile-id.previous-{}", uuid::Uuid::new_v4())),
+            other.to_string(),
+        )
+        .unwrap();
+        std::fs::write(attempt.join("profile-id"), id.to_string()).unwrap();
+        std::fs::write(
+            root.path().join("unrelated"),
+            uuid::Uuid::new_v4().to_string(),
+        )
+        .unwrap();
+        let profiles = webkit_profile_markers(root.path()).unwrap();
+        assert_eq!(profiles.len(), 2);
+        assert_eq!(profiles[&id].len(), 2);
+        assert_eq!(profiles[&other].len(), 1);
+    }
+
+    #[test]
+    fn rejects_invalid_markers_without_deleting_them() {
+        let root = tempfile::tempdir().unwrap();
+        let work = root.path().join("WebKit-work");
+        std::fs::create_dir_all(&work).unwrap();
+        let marker = work.join("profile-id");
+        std::fs::write(&marker, "../invalid").unwrap();
+        assert!(webkit_profile_markers(root.path()).is_err());
+        assert!(marker.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlink_markers() {
+        let root = tempfile::tempdir().unwrap();
+        let work = root.path().join("WebKit-work");
+        std::fs::create_dir_all(&work).unwrap();
+        let target = root.path().join("outside");
+        std::fs::write(&target, uuid::Uuid::new_v4().to_string()).unwrap();
+        std::os::unix::fs::symlink(&target, work.join("profile-id")).unwrap();
+        assert!(webkit_profile_markers(root.path()).is_err());
+        assert!(target.exists());
     }
 }

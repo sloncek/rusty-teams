@@ -206,11 +206,13 @@ pub fn install_and_relaunch(paths: &UpdatePaths) -> Result<(), String> {
     crate::release_signature::verify_file(&paths.update_exe)?;
     let files = RealFileSystem;
     let completed = apply_plan(&files, &swap_plan(paths))?;
-    match Command::new(&paths.exe)
+    let mut command = Command::new(&paths.exe);
+    command
         .args(crate::start_flags::current_restart_arguments())
-        .env(RELAUNCH_ENV, std::process::id().to_string())
-        .spawn()
-    {
+        .env(RELAUNCH_ENV, std::process::id().to_string());
+    #[cfg(target_os = "macos")]
+    crate::start_flags::configure_restart_lineage(&mut command);
+    match command.spawn() {
         Ok(_) => Ok(()),
         Err(error) => {
             roll_back(&files, &completed);

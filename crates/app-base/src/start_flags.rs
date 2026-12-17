@@ -47,7 +47,40 @@ pub fn restart_arguments(current: impl IntoIterator<Item = OsString>) -> Vec<OsS
 
 /// This process's own arguments for the process that replaces it.
 pub fn current_restart_arguments() -> Vec<OsString> {
-    restart_arguments(std::env::args_os().skip(1))
+    let arguments = restart_arguments(std::env::args_os().skip(1));
+    #[cfg(target_os = "macos")]
+    let arguments = with_effective_account(arguments, store::account::process().name());
+    arguments
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn with_effective_account(mut arguments: Vec<OsString>, account: Option<&str>) -> Vec<OsString> {
+    let explicit = arguments
+        .iter()
+        .any(|arg| arg == "--account" || arg.to_string_lossy().starts_with("--account="));
+    if !explicit && let Some(account) = account {
+        arguments.push("--account".into());
+        arguments.push(account.into());
+    }
+    arguments
+}
+
+/// Propagate default-launch lineage through update, sign-out and settings restarts.
+#[cfg(target_os = "macos")]
+pub fn configure_restart_lineage(command: &mut std::process::Command) {
+    use crate::account_context::DEFAULT_LAUNCH_LINEAGE_ENV;
+    let arguments: Vec<_> = std::env::args_os().skip(1).collect();
+    let explicit = arguments
+        .iter()
+        .any(|arg| arg == "--account" || arg.to_string_lossy().starts_with("--account="));
+    let relaunch = std::env::var_os(crate::updater::RELAUNCH_ENV).is_some();
+    let inherited =
+        std::env::var_os(DEFAULT_LAUNCH_LINEAGE_ENV).as_deref() == Some(std::ffi::OsStr::new("1"));
+    let lineage = if relaunch { inherited } else { !explicit };
+    command.env_remove(DEFAULT_LAUNCH_LINEAGE_ENV);
+    if lineage {
+        command.env(DEFAULT_LAUNCH_LINEAGE_ENV, "1");
+    }
 }
 
 #[cfg(test)]
@@ -77,6 +110,30 @@ mod tests {
         assert_eq!(
             restart_arguments(current),
             arguments(&["--demo", "--database", "cache.sqlite3", "--autostart"])
+        );
+    }
+}
+
+#[cfg(test)]
+mod effective_account_tests {
+    use super::*;
+
+    #[test]
+    fn restart_preserves_selected_scope_without_overriding_explicit_scope() {
+        let arguments = vec![OsString::from("--read-only")];
+        assert_eq!(
+            with_effective_account(arguments.clone(), Some("auto-test")),
+            vec![
+                OsString::from("--read-only"),
+                OsString::from("--account"),
+                OsString::from("auto-test")
+            ]
+        );
+        assert_eq!(with_effective_account(arguments.clone(), None), arguments);
+        let explicit = vec![OsString::from("--account=work")];
+        assert_eq!(
+            with_effective_account(explicit.clone(), Some("other")),
+            explicit
         );
     }
 }

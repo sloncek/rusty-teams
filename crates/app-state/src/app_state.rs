@@ -142,6 +142,10 @@ pub struct Mode {
     /// profile yet. No browser/backend has started; the splash shows an email prompt
     /// instead (`ColdStartEmailPrompt`).
     pub needs_email_prompt: bool,
+    /// Whether this session uses the managed macOS WebKit work transport.
+    pub managed_webkit: bool,
+    /// This process descends from the ordinary default launch, rather than an explicit account.
+    pub default_launch_lineage: bool,
     /// The demo downloads the public Teams emoticons; tests leave it off and never touch the network.
     pub demo_downloads: bool,
 }
@@ -1975,6 +1979,51 @@ impl AppState {
                 }
                 app_base::diagnostics::record(format!("connection: {connection:?}"));
                 self.connection = connection;
+                #[cfg(target_os = "macos")]
+                if self.connection == ConnectionState::Online
+                    && let Ok(email) =
+                        std::env::var(app_base::account_context::SWITCH_ACCOUNT_VERIFY_ENV)
+                    && !self.relaunching
+                {
+                    let saved =
+                        std::env::var(app_base::account_context::SWITCH_ACCOUNT_PROFILE_ENV)
+                            .map_err(std::io::Error::other)
+                            .and_then(|attempt| {
+                                crate::account_switch::promote_profile(&self.account, &attempt)
+                            })
+                            .and_then(|()| {
+                                app_base::account_context::AccountContext::path(&self.account)
+                                    .ok_or_else(|| {
+                                        std::io::Error::other("account data directory unavailable")
+                                    })
+                            })
+                            .and_then(|path| {
+                                app_base::account_context::AccountContext {
+                                    context: app_base::account_context::TeamsContext::Work,
+                                    account_key: email,
+                                }
+                                .save(&path)
+                            })
+                            .and_then(|()| {
+                                if self.mode.default_launch_lineage {
+                                    app_base::account_context::save_default_launch_account(
+                                        &self.account,
+                                    )
+                                } else {
+                                    Ok(())
+                                }
+                            });
+                    match saved {
+                        Ok(()) => self.relaunch_once(cx, "verified account switch"),
+                        Err(error) => {
+                            app_base::diagnostics::record(format!(
+                                "cannot save verified account: {error}"
+                            ));
+                            self.connection = ConnectionState::LoginRequired;
+                            self.raise_notice("Could not save the verified account. Check local storage permissions.".into(), None, cx);
+                        }
+                    }
+                }
                 if self.connection == ConnectionState::Online {
                     // The account that signed in works: the next refusal may retry SSO off again.
                     app_base::account_context::clear_os_sso_refused(&self.account);
@@ -2212,6 +2261,50 @@ impl AppState {
         realm: session::RealmKind,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(target_os = "macos")]
+        if std::env::var_os(app_base::account_context::SWITCH_ACCOUNT_PROMPT_ENV).is_some() {
+            let result = (|| -> std::io::Result<Account> {
+                let target = crate::account_switch::resolve(email)?;
+                if realm == session::RealmKind::Personal {
+                    let path = app_base::account_context::AccountContext::path(&target)
+                        .ok_or_else(|| {
+                            std::io::Error::other("account data directory unavailable")
+                        })?;
+                    if !path.exists() {
+                        app_base::account_context::AccountContext {
+                            context: app_base::account_context::TeamsContext::Personal,
+                            account_key: email.to_owned(),
+                        }
+                        .save(&path)?;
+                    }
+                }
+                Ok(target)
+            })();
+            match result {
+                Ok(target) if realm == session::RealmKind::Personal => {
+                    self.relaunch_for_account(cx, "switch account selection", &target, false, None)
+                }
+                Ok(target) => self.relaunch_for_account(
+                    cx,
+                    "verify switched account",
+                    &target,
+                    false,
+                    Some(email),
+                ),
+                Err(error) => {
+                    app_base::diagnostics::record(format!(
+                        "cannot prepare account switch: {error}"
+                    ));
+                    self.raise_notice(
+                        "Could not prepare the account switch. Check local storage permissions."
+                            .into(),
+                        None,
+                        cx,
+                    );
+                }
+            }
+            return;
+        }
         match realm {
             session::RealmKind::Personal => {
                 app_base::account_context::adopt_personal(&self.account, email.to_owned());
@@ -2236,6 +2329,27 @@ impl AppState {
     /// onto the email prompt (ADR 0031), the same cold start a fresh install gets.
     pub fn switch_account(&mut self, cx: &mut Context<Self>) {
         app_base::diagnostics::record("connection: switching account, back to the email prompt");
+        #[cfg(target_os = "macos")]
+        if self.mode.managed_webkit {
+            if std::env::var_os(app_base::account_context::SWITCH_ACCOUNT_VERIFY_ENV).is_some() {
+                let account = self.account.clone();
+                self.relaunch_for_account(cx, "retry account switch", &account, true, None);
+                return;
+            }
+            if let Err(error) = crate::account_switch::remember(&self.account, &self.store) {
+                app_base::diagnostics::record(format!("cannot preserve account mapping: {error}"));
+                self.raise_notice(
+                    "Could not preserve the current account. Check local storage permissions."
+                        .into(),
+                    None,
+                    cx,
+                );
+                return;
+            }
+            let account = self.account.clone();
+            self.relaunch_for_account(cx, "switch account", &account, true, None);
+            return;
+        }
         app_base::account_context::clear_and_skip_profile_detection(&self.account);
         self.relaunch_process(cx, "switch account");
     }
@@ -2245,19 +2359,54 @@ impl AppState {
     /// caller before this runs). Argv keeps only the account flag instead of threading the
     /// target context through it.
     fn relaunch_process(&self, cx: &mut Context<Self>, reason: &'static str) {
+        let account = store::account::process().clone();
+        self.relaunch_for_account(cx, reason, &account, false, None);
+    }
+
+    fn relaunch_for_account(
+        &self,
+        cx: &mut Context<Self>,
+        reason: &'static str,
+        account: &Account,
+        prompt: bool,
+        verify_email: Option<&str>,
+    ) {
         let Ok(executable) = std::env::current_exe() else {
             return;
         };
-        if let Some(browser) = &self.browser {
-            browser.stop();
-        }
         let mut command = std::process::Command::new(executable);
-        command.args(store::account::process().arguments()).env(
+        command.args(account.arguments()).env(
             app_base::updater::RELAUNCH_ENV,
             std::process::id().to_string(),
         );
+        #[cfg(target_os = "macos")]
+        {
+            command.env_remove(app_base::account_context::DEFAULT_LAUNCH_LINEAGE_ENV);
+            if self.mode.default_launch_lineage {
+                command.env(app_base::account_context::DEFAULT_LAUNCH_LINEAGE_ENV, "1");
+            }
+        }
+        command.env_remove(app_base::account_context::SWITCH_ACCOUNT_VERIFY_ENV);
+        command.env_remove(app_base::account_context::SWITCH_ACCOUNT_PROFILE_ENV);
+        if let Some(email) = verify_email {
+            command.env(app_base::account_context::SWITCH_ACCOUNT_VERIFY_ENV, email);
+            command.env(
+                app_base::account_context::SWITCH_ACCOUNT_PROFILE_ENV,
+                uuid::Uuid::new_v4().to_string(),
+            );
+        }
+        if prompt {
+            command.env(app_base::account_context::SWITCH_ACCOUNT_PROMPT_ENV, "1");
+        } else {
+            command.env_remove(app_base::account_context::SWITCH_ACCOUNT_PROMPT_ENV);
+        }
         match command.spawn() {
-            Ok(_) => cx.quit(),
+            Ok(_) => {
+                if let Some(browser) = &self.browser {
+                    browser.stop();
+                }
+                cx.quit();
+            }
             Err(error) => {
                 app_base::diagnostics::record(format!("could not relaunch for {reason}: {error}"))
             }

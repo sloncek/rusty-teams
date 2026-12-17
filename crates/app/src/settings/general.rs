@@ -407,13 +407,16 @@ fn sign_in_browser_row() -> AnyElement {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn restart_app(cx: &mut App) {
     let spawned = std::env::current_exe().and_then(|exe| {
-        std::process::Command::new(exe)
+        let mut command = std::process::Command::new(exe);
+        command
             .args(app_base::start_flags::current_restart_arguments())
             .env(
                 app_base::updater::RELAUNCH_ENV,
                 std::process::id().to_string(),
-            )
-            .spawn()
+            );
+        #[cfg(target_os = "macos")]
+        app_base::start_flags::configure_restart_lineage(&mut command);
+        command.spawn()
     });
     match spawned {
         Ok(_) => cx.quit(),
