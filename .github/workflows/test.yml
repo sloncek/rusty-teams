@@ -5,6 +5,7 @@ name: Test
 
 # Tests gate pushes to main and pull requests; releases build from tags in build.yml.
 on:
+  workflow_call:
   push:
     branches: [main]
   pull_request:

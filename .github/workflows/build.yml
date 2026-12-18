@@ -27,6 +27,12 @@ env:
   TEAMS_RELEASE_PUBLIC_KEY: ${{ vars.RELEASE_PUBLIC_KEY }}
 
 jobs:
+  tests:
+    uses: ./.github/workflows/test.yml
+    permissions:
+      contents: read
+      pull-requests: read
+
   security-audit:
     uses: ./.github/workflows/security-audit.yml
     permissions:
@@ -246,7 +252,7 @@ jobs:
 
   release:
     name: Release
-    needs: [security-audit, linux, windows, windows-arm, macos]
+    needs: [tests, security-audit, linux, windows, windows-arm, macos]
     if: success() && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:

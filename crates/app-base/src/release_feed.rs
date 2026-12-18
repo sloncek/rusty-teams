@@ -596,7 +596,8 @@ mod tests {
             assert_eq!(mode & 0o111, 0o111);
         }
         assert!(!release_signature::required());
-        assert!(already_staged(&paths, "v0.2.0"));
+        assert_eq!(fs::read_to_string(&paths.version_file).unwrap(), "v0.2.0");
+        assert!(!already_staged(&paths, "v0.2.0"));
         assert!(!already_staged_with_verifier(&paths, "v0.2.0", |file| {
             release_signature::verify_file_with_keys(file, &[[1; 32]])
         }));
