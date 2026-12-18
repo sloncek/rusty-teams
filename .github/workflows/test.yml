@@ -50,6 +50,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Test WebKit login visibility
+        run: cc -std=c11 -Wall -Wextra -Werror crates/webview/tests/login_visibility.c -o "$RUNNER_TEMP/login-visibility-test" && "$RUNNER_TEMP/login-visibility-test"
+
       - uses: ./.github/actions/setup-linux
 
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master

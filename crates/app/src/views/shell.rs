@@ -1436,6 +1436,26 @@ impl AppShell {
                     }))
                     .into_any_element()
             });
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let way_home = way_home.or_else(|| {
+            let state = self.state.read(cx);
+            (stalled
+                && matches!(
+                    state.connection,
+                    crate::backend::ConnectionState::LoginRequired
+                )
+                && state.browser.is_some())
+            .then(|| {
+                super::connection_banner::banner_button("splash-sign-in", tr("auth.sign_in"))
+                    .debug_selector(|| "shell/splash-sign-in".into())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(browser) = &this.state.read(cx).browser {
+                            browser.open_login_window(true);
+                        }
+                    }))
+                    .into_any_element()
+            })
+        });
         let corners = gpui_kit::component::window_corner_radii(window, cx);
         self.splash.render(&phase, way_home, corners, cx)
     }

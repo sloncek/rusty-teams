@@ -40,6 +40,8 @@ pub struct AccountSession {
     presence: presence_link::Unregister,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     browser: Option<crate::linux_browser::BrowserHost>,
+    #[cfg(target_os = "macos")]
+    webkit: Option<Arc<webview::webkit::WebKitTransport>>,
     #[cfg(windows)]
     task_dialog_host: Option<Arc<webview::WebViewTransport>>,
     events: Option<mpsc::UnboundedReceiver<BackendEvent>>,
@@ -54,6 +56,20 @@ pub struct SessionEvents {
     /// guest org's own sign-in when Microsoft refuses it.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     guest: bool,
+}
+
+#[cfg(target_os = "macos")]
+struct WebKitLoginControl(Arc<webview::webkit::WebKitTransport>);
+
+#[cfg(target_os = "macos")]
+impl crate::browser_control::BrowserControl for WebKitLoginControl {
+    fn stop(&self) {
+        self.0.stop();
+    }
+
+    fn open_login_window(&self, _force: bool) {
+        self.0.open_login_window();
+    }
 }
 
 impl AccountSession {
@@ -162,6 +178,8 @@ impl AccountSession {
             presence: presence_link::Unregister::default(),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             browser: None,
+            #[cfg(target_os = "macos")]
+            webkit: None,
             #[cfg(windows)]
             task_dialog_host: None,
             events: None,
@@ -259,7 +277,7 @@ impl AccountSession {
     }
 
     #[cfg(not(windows))]
-    fn transport(&self, arguments: &Arguments) -> Arc<dyn session::Transport> {
+    fn transport(&mut self, arguments: &Arguments) -> Arc<dyn session::Transport> {
         #[cfg(target_os = "macos")]
         if arguments.endpoint.is_none() && self.context == TeamsContext::Work {
             let profile =
@@ -269,6 +287,7 @@ impl AccountSession {
                 TeamsContext::Personal => &session::App::PERSONAL[..],
             };
             let transport = webview::webkit::WebKitTransport::start(&profile, apps);
+            self.webkit = Some(transport.clone());
             let email = Arc::new(crate::linux_browser::TypedEmail::new(
                 AccountContext::path(&self.account),
                 self.context,
@@ -326,6 +345,13 @@ impl AccountSession {
             state.browser = self.browser.clone().map(|browser| {
                 Arc::new(browser) as Arc<dyn crate::browser_control::BrowserControl>
             });
+            #[cfg(target_os = "macos")]
+            if state.browser.is_none() {
+                state.browser = self.webkit.map(|webkit| {
+                    Arc::new(WebKitLoginControl(webkit))
+                        as Arc<dyn crate::browser_control::BrowserControl>
+                });
+            }
         }
         #[cfg(windows)]
         {

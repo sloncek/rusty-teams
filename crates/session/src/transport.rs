@@ -29,6 +29,9 @@ pub trait Transport: Send + Sync {
 
     fn diagnose(&self) -> BoxFuture<'_, Result<Diagnosis>>;
 
+    /// The intended account has been verified after sign-in.
+    fn login_verified(&self) {}
+
     /// Whether the transport accepts raw CDP methods. WebDriver BiDi does not, so session-level
     /// CDP work such as the MSAL cookie must stay off it.
     fn supports_cdp(&self) -> bool {
