@@ -27,6 +27,11 @@ env:
   TEAMS_RELEASE_PUBLIC_KEY: ${{ vars.RELEASE_PUBLIC_KEY }}
 
 jobs:
+  security-audit:
+    uses: ./.github/workflows/security-audit.yml
+    permissions:
+      contents: read
+
   linux:
     name: Linux
     # The oldest supported Ubuntu LTS: the binary needs the glibc it was built
@@ -241,10 +246,8 @@ jobs:
 
   release:
     name: Release
-    needs: [linux, windows, windows-arm, macos]
-    # A failed platform must not hide the artifacts the other jobs already uploaded.
-    # The job stays red afterwards when an expected asset is missing.
-    if: always() && !cancelled() && startsWith(github.ref, 'refs/tags/v')
+    needs: [security-audit, linux, windows, windows-arm, macos]
+    if: success() && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -289,6 +292,8 @@ jobs:
         run: |
           set -euo pipefail
           ver="${TAG#v}"
+          cargo_version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          [[ "$ver" == "$cargo_version" ]] || { echo "Tag does not match Cargo version" >&2; exit 1; }
           mkdir release
           missing=()
           take() {
@@ -346,6 +351,14 @@ jobs:
             echo "missing=" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Require complete platform assets
+        if: steps.package.outputs.complete != 'true'
+        env:
+          MISSING: ${{ steps.package.outputs.missing }}
+        run: |
+          echo "Release blocked. Missing assets: $MISSING" >&2
+          exit 1
+
       # Signs the binaries the self-update installs. A build that carries the public key refuses an update without its .sig.
       - name: Sign update binaries
         if: steps.package.outputs.publish == 'true' && vars.RELEASE_PUBLIC_KEY != ''
@@ -397,7 +410,7 @@ jobs:
           files: release/*
           body_path: ${{ runner.temp }}/notes.md
           prerelease: ${{ contains(github.ref_name, '-') }}
-          draft: ${{ contains(github.ref_name, '-alpha.') }}
+          draft: ${{ contains(github.ref_name, '-alpha.') && github.repository != 'sloncek/rusty-teams' }}
 
       # Points the Homebrew cask (Casks/rusty-teams.rb) at a stable release. Never moves it back.
       - name: Update Homebrew cask
