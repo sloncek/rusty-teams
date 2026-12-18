@@ -475,6 +475,7 @@ app_menu:
   menu_window: "視窗"
 sign_out:
   title: "確定要登出嗎？"
+  safari: "Safari 與其他應用程式共用瀏覽器工作階段。這會移除 Rusty Teams 資料。若要結束 Safari 中的登入，請另外在 Safari 中登出 Microsoft。"
   body: "%{app} 將重新啟動並從這台裝置移除此帳戶，包括登入狀態、快取的聊天、草稿與應用程式設定。您的聊天內容仍會保留在 Teams 中。"
   in_call: "您仍在通話中，登出將會掛斷通話。"
   demo: "示範模式下無法登出。"
@@ -2732,6 +2733,8 @@ errors:
     delivery_failed: "傳遞失敗：%{error}"
     exited_with_code: "結束代碼為 %{code}"
   browser:
+    safari_personal: "個人版 Teams 需要 Chrome 或 Firefox，直到 Safari 能驗證個人帳戶為止。"
+    safari_named_account: "Safari 共用瀏覽器設定檔。具名帳戶需要 Chrome 或 Firefox 的獨立設定檔。"
     no_browser: "%{endpoint} 上找不到瀏覽器"
     chrome_not_found: "找不到 Chrome：%{error}"
     environment: "無法讀取 Windows 環境設定：%{error}"
