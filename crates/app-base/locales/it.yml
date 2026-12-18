@@ -684,6 +684,7 @@ calls:
     audio_off_meeting: "L'audio è disattivato per questa riunione"
     no_camera: Nessuna fotocamera trovata
     sharing_when_connected: La condivisione inizia quando la chiamata è connessa
+    no_share_sources: Nessuno schermo o finestra disponibile per la condivisione
     no_windows: Nessuna finestra trovata
     lobby_waiting: Sei nella sala di attesa...
     include_computer_sound: "Includi l'audio del computer"
@@ -1901,6 +1902,16 @@ fun_picker:
   recent: Usati di recente
   custom: Personalizzati
   all_emojis: Tutte le emoji
+  category:
+    smileys: "Faccine ed emozioni"
+    people: "Persone e corpo"
+    animals: "Animali e natura"
+    food: "Cibo e bevande"
+    travel: "Viaggi e luoghi"
+    activities: "Attività"
+    objects: "Oggetti"
+    symbols: "Simboli"
+    flags: "Bandiere"
   search_emoji: Cerca emoji
   search_gifs: Cerca GIF
   search_stickers: Cerca adesivi
@@ -2361,6 +2372,7 @@ chat_menu:
   manage_notifications: Gestisci notifiche
   mark_read: Segna come già letto
   mark_unread: Segna come non letto
+  move_failed: "Impossibile cambiare la sezione."
   move_to_section: Sposta in una sezione
   mute: Disattiva notifiche
   notification_mode: Modalità di notifica della chat
