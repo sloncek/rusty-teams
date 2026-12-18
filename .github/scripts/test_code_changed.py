@@ -69,6 +69,11 @@ class NeedsMacosTests(unittest.TestCase):
         for path in (
             "crates/app-base/src/notify/platform/macos_badge.rs",
             "crates/app/src/mac_terminate.rs",
+            "crates/app/src/safari_identity.rs",
+            "crates/webview/src/webkit.rs",
+            "crates/webview/src/webkit_host.m",
+            "crates/webview/src/login_visibility.h",
+            "crates/webview/tests/login_visibility.c",
             "vendor/gpui-pre/src/gpui.rs",
             "Cargo.lock",
             "crates/calling/Cargo.toml",

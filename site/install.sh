@@ -1,15 +1,14 @@
 #!/bin/sh
 # Installs Rusty Teams from its GitHub releases on Linux (x86_64) and macOS (Apple silicon).
 #
-#   curl -fsSL https://rusty-teams.app/install.sh | sh
-#   curl -fsSL https://rusty-teams.app/install.sh | sh -s -- --nightly
+#   Download and inspect this script from the fork before running it.
 #
 # Linux gets the package for its distro (.deb, .rpm or Arch), or the plain binary in
 # ~/.local/share/rusty-teams when there is no such package or no sudo. macOS gets the app in
 # /Applications. Every download is checked against the release's SHA256SUMS first.
 set -eu
 
-REPO="danieldaeschle/rusty-teams"
+REPO="sloncek/rusty-teams"
 API="https://api.github.com/repos/$REPO/releases"
 
 channel="stable"
@@ -273,10 +272,6 @@ install_macos() {
     rm -rf "$target"
   fi
   mv "$staged" "$target"
-  # curl sets no quarantine flag; clear one only if something added it.
-  if xattr -p com.apple.quarantine "$target" >/dev/null 2>&1; then
-    xattr -dr com.apple.quarantine "$target"
-  fi
   say "Installed to $target"
 }
 

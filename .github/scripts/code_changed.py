@@ -34,6 +34,8 @@ NOT_CODE = re.compile(
 MACOS_PATH = re.compile(
     r"(?i)(^|[/_.-])(macos|mac|darwin|apple|objc|cocoa)([/_.-]|$)"
     r"|^vendor/"
+    r"|^crates/webview/(src/(webkit|login_visibility)|tests/login_visibility)"
+    r"|^crates/app/src/safari_identity\.rs$"
     r"|(^|/)(Cargo\.toml|Cargo\.lock|build\.rs|rust-toolchain(\.toml)?)$"
     r"|^\.cargo/"
     r"|^\.github/workflows/test\.yml$"

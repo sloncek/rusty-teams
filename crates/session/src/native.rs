@@ -412,12 +412,9 @@ impl NativeHttp {
         let mut has_content_type = false;
         for (name, value) in &request.headers {
             let lower = name.to_ascii_lowercase();
-            if send.strip_credentials
-                && matches!(
-                    lower.as_str(),
-                    "authorization" | "cookie" | "proxy-authorization"
-                )
-            {
+            // Routing and tenant identifiers can also be sensitive. Do not copy any
+            // original request headers to an untrusted redirect destination.
+            if send.strip_credentials {
                 continue;
             }
             if send.strip_body_headers
@@ -489,7 +486,9 @@ fn redirect_url(current: &str, response: &reqwest::Response) -> Option<String> {
 }
 
 fn redirect_carries_credentials(current: &str, next: &str) -> bool {
-    same_origin(current, next) || trusted_url::redirect_may_carry_credentials(next)
+    same_origin(current, next)
+        || (trusted_url::redirect_may_carry_credentials(current)
+            && trusted_url::redirect_may_carry_credentials(next))
 }
 
 fn same_origin(left: &str, right: &str) -> bool {
@@ -790,6 +789,12 @@ mod tests {
         request
             .headers
             .push(("Authorization".into(), "Bearer header-token".into()));
+        request
+            .headers
+            .push(("x-anchormailbox".into(), "tenant-user".into()));
+        request
+            .headers
+            .push(("x-routingparameter-sessionkey".into(), "tenant-key".into()));
         let answer = http
             .exchange(&request, Some(&(App::Teams, "secret-token".to_owned())))
             .await
@@ -803,6 +808,14 @@ mod tests {
         assert!(second_lower.starts_with("get /cdn "));
         assert!(!second_lower.contains("authorization"), "{second_request}");
         assert!(!second_lower.contains("cookie"), "{second_request}");
+        assert!(
+            !second_lower.contains("x-anchormailbox"),
+            "{second_request}"
+        );
+        assert!(
+            !second_lower.contains("x-routingparameter-sessionkey"),
+            "{second_request}"
+        );
     }
 
     #[tokio::test]
@@ -855,6 +868,10 @@ mod tests {
         assert!(!redirect_carries_credentials(
             "https://teams.cloud.microsoft/api/x",
             "https://evil.example/api/x"
+        ));
+        assert!(!redirect_carries_credentials(
+            "https://contoso.sharepoint.com/api/x",
+            "https://teams.cloud.microsoft/api/x"
         ));
     }
 

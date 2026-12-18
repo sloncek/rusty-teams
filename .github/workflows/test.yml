@@ -188,7 +188,12 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Check
-        run: cargo check -p app --all-targets
+        run: cargo check -p app --all-targets --locked
+
+      - name: Test security-sensitive libraries
+        run: |
+          cargo test -p mcp --lib --locked
+          cargo test -p chatsvc --lib --locked
 
       - name: Loaded org tests
-        run: cargo test -p app loaded_orgs
+        run: cargo test -p app loaded_orgs --locked
