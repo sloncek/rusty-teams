@@ -39,11 +39,17 @@ case "$target" in
   *) echo "error: MACOS_TARGET=$target, expected aarch64-apple-darwin or x86_64-apple-darwin" >&2; exit 1 ;;
 esac
 
-if ! command -v rustup >/dev/null 2>&1; then
-  echo "error: rustup is required to add the Rust target for $target. Install it from https://rustup.rs/ and retry." >&2
-  exit 1
+if command -v rustup >/dev/null 2>&1; then
+  rustup target add "$target" >/dev/null
+else
+  # A system or Homebrew Rust installation can already provide the native target.
+  host="$(rustc -vV | sed -n 's/^host: //p')"
+  targetLibdir="$(rustc --print target-libdir --target "$target")"
+  if [[ "$host" != "$target" ]] || ! compgen -G "$targetLibdir/libstd-*.rlib" >/dev/null; then
+    echo "error: install $target with rustup or use a native Rust toolchain." >&2
+    exit 1
+  fi
 fi
-rustup target add "$target" >/dev/null
 
 buildArguments=(build --release --locked)
 slicePathInTarget="release"

@@ -684,6 +684,7 @@ calls:
     audio_off_meeting: Bu toplantı için ses kapalı
     no_camera: Kamera bulunamadı
     sharing_when_connected: Paylaşım, arama bağlandığında başlar
+    no_share_sources: Paylaşılabilecek ekran veya pencere yok
     no_windows: Pencere bulunamadı
     lobby_waiting: Lobide bekleniyor...
     include_computer_sound: Bilgisayar sesini dahil et
@@ -1901,6 +1902,16 @@ fun_picker:
   recent: Son kullanılanlar
   custom: Özel
   all_emojis: Tüm emojiler
+  category:
+    smileys: İfadeler ve duygular
+    people: İnsanlar ve vücut
+    animals: Hayvanlar ve doğa
+    food: Yiyecek ve içecek
+    travel: Seyahat ve yerler
+    activities: Etkinlikler
+    objects: Nesneler
+    symbols: Semboller
+    flags: Bayraklar
   search_emoji: Emoji ara
   search_gifs: GIF ara
   search_stickers: Çıkartma ara
@@ -2361,6 +2372,7 @@ chat_menu:
   manage_notifications: Bildirimleri yönet
   mark_read: Okundu olarak işaretle
   mark_unread: Okunmadı olarak işaretle
+  move_failed: "Bölüm değiştirilemedi."
   move_to_section: Bölüme taşı
   mute: Sessize al
   notification_mode: Sohbet bildirim modu

@@ -5,6 +5,7 @@
 
 use std::cmp::Ordering;
 use std::fs;
+use std::io::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::time::Duration;
 
@@ -18,8 +19,7 @@ use crate::updater::UpdatePaths;
 
 pub const FIRST_CHECK_DELAY: Duration = Duration::from_secs(60);
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
-const RELEASES_URL: &str =
-    "https://api.github.com/repos/sloncek/rusty-teams/releases?per_page=10";
+const RELEASES_URL: &str = "https://api.github.com/repos/sloncek/rusty-teams/releases?per_page=10";
 /// The release asset this platform installs, and the magic bytes it must start with.
 #[cfg(test)]
 fn asset_suffix_for(os: &str, arch: &str) -> &'static str {
@@ -47,6 +47,7 @@ const EXECUTABLE_MAGIC: &[u8] = b"\x7fELF";
 const ASSET_SUFFIX: &str = "-unsupported";
 #[cfg(not(any(windows, target_os = "linux")))]
 const EXECUTABLE_MAGIC: &[u8] = b"\0unsupported";
+#[cfg(test)]
 const PARTIAL_SUFFIX: &str = ".partial";
 const DOWNLOAD_CHUNK: usize = 64 * 1024;
 const SHA256_PREFIX: &str = "sha256:";
@@ -209,12 +210,6 @@ pub fn verify_download(asset: &ReleaseAsset, bytes: &[u8]) -> Result<(), String>
     Ok(())
 }
 
-fn partial_path(path: &std::path::Path) -> std::path::PathBuf {
-    let mut name = path.file_name().unwrap_or_default().to_owned();
-    name.push(PARTIAL_SUFFIX);
-    path.with_file_name(name)
-}
-
 fn already_staged(paths: &UpdatePaths, tag: &str) -> bool {
     already_staged_with_verifier(paths, tag, release_signature::verify_file)
 }
@@ -270,21 +265,43 @@ fn stage(
         .ok_or_else(|| "no update directory".to_owned())?;
     fs::create_dir_all(directory).map_err(|error| error.to_string())?;
     let _ = fs::remove_file(&paths.version_file);
-    let partial = partial_path(&paths.update_exe);
-    fs::write(&partial, bytes).map_err(|error| error.to_string())?;
+    let mut temporary =
+        tempfile::NamedTempFile::new_in(directory).map_err(|error| error.to_string())?;
+    temporary
+        .write_all(bytes)
+        .map_err(|error| error.to_string())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(&partial, fs::Permissions::from_mode(0o755))
+        temporary
+            .as_file()
+            .set_permissions(fs::Permissions::from_mode(0o755))
             .map_err(|error| error.to_string())?;
     }
     let signature_file = release_signature::signature_path(&paths.update_exe);
     let _ = fs::remove_file(&signature_file);
-    fs::rename(&partial, &paths.update_exe).map_err(|error| error.to_string())?;
+    temporary
+        .persist(&paths.update_exe)
+        .map_err(|error| error.error.to_string())?;
     if let Some(signature) = signature {
-        fs::write(&signature_file, signature).map_err(|error| error.to_string())?;
+        write_staged_metadata(&signature_file, signature.as_bytes())?;
     }
-    fs::write(&paths.version_file, tag).map_err(|error| error.to_string())
+    write_staged_metadata(&paths.version_file, tag.as_bytes())
+}
+
+fn write_staged_metadata(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    let directory = path
+        .parent()
+        .ok_or_else(|| "no update directory".to_owned())?;
+    let mut temporary =
+        tempfile::NamedTempFile::new_in(directory).map_err(|error| error.to_string())?;
+    temporary
+        .write_all(bytes)
+        .map_err(|error| error.to_string())?;
+    temporary
+        .persist(path)
+        .map_err(|error| error.error.to_string())?;
+    Ok(())
 }
 
 /// A newer release this platform can install.
@@ -596,11 +613,38 @@ mod tests {
             assert_eq!(mode & 0o111, 0o111);
         }
         assert!(!release_signature::required());
-        assert!(already_staged(&paths, "v0.2.0"));
+        assert_eq!(fs::read_to_string(&paths.version_file).unwrap(), "v0.2.0");
+        assert!(!already_staged(&paths, "v0.2.0"));
         assert!(!already_staged_with_verifier(&paths, "v0.2.0", |file| {
             release_signature::verify_file_with_keys(file, &[[1; 32]])
         }));
         assert!(!already_staged(&paths, "v0.3.0"));
-        assert!(!partial_path(&paths.update_exe).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn staging_does_not_follow_existing_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir().unwrap();
+        let paths = UpdatePaths::beside(&directory.path().join("teams"));
+        let update_directory = paths.update_exe.parent().unwrap();
+        fs::create_dir_all(update_directory).unwrap();
+        let sentinel = directory.path().join("sentinel");
+        fs::write(&sentinel, b"unchanged").unwrap();
+        let mut old_partial = paths.update_exe.as_os_str().to_owned();
+        old_partial.push(PARTIAL_SUFFIX);
+        for path in [
+            std::path::PathBuf::from(old_partial),
+            paths.update_exe.clone(),
+            release_signature::signature_path(&paths.update_exe),
+            paths.version_file.clone(),
+        ] {
+            symlink(&sentinel, path).unwrap();
+        }
+        stage(&paths, "v0.2.0", EXECUTABLE_MAGIC, Some("signature")).unwrap();
+        assert_eq!(fs::read(&sentinel).unwrap(), b"unchanged");
+        assert_eq!(fs::read(&paths.update_exe).unwrap(), EXECUTABLE_MAGIC);
+        assert_eq!(fs::read_to_string(&paths.version_file).unwrap(), "v0.2.0");
     }
 }

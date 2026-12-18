@@ -47,6 +47,8 @@ Guest organizations can be switched within an account where permitted. Independe
 
 The client includes chats, channels, notifications, search, calendar integration and native calling. Availability depends on the account and Microsoft service behavior. Audio and video were tested on the macOS WebKit build; other platforms and organizational policies require their own validation.
 
+The upstream integration also includes camera cleanup, earlier microphone startup for unmuted meeting joins, and fixes for waking the hidden Teams view before sending pasted images. These changes still require platform-specific verification in this fork.
+
 This is an unofficial client using Teams web services. Microsoft can change those services. Do not rely on it for regulated workflows without your organization's approval.
 
 ## Security

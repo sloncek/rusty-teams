@@ -684,6 +684,7 @@ calls:
     audio_off_meeting: Audio ist für diese Besprechung aus
     no_camera: Keine Kamera gefunden
     sharing_when_connected: "Freigabe startet, sobald der Anruf verbunden ist"
+    no_share_sources: Keine Bildschirme oder Fenster zum Teilen verfügbar
     no_windows: Keine Fenster gefunden
     lobby_waiting: Warten in der Lobby...
     include_computer_sound: Computerton einbeziehen
@@ -1901,6 +1902,16 @@ fun_picker:
   recent: Zuletzt verwendet
   custom: Benutzerdefiniert
   all_emojis: Alle Emojis
+  category:
+    smileys: Smileys und Emotionen
+    people: Menschen und Körper
+    animals: Tiere und Natur
+    food: Essen und Trinken
+    travel: Reisen und Orte
+    activities: Aktivitäten
+    objects: Objekte
+    symbols: Symbole
+    flags: Flaggen
   search_emoji: Emoji suchen
   search_gifs: GIFs suchen
   search_stickers: Sticker suchen
@@ -2361,6 +2372,7 @@ chat_menu:
   manage_notifications: "Benachrichtigungen verwalten"
   mark_read: "Als gelesen markieren"
   mark_unread: "Als ungelesen markieren"
+  move_failed: "Der Abschnitt konnte nicht geändert werden."
   move_to_section: "In Abschnitt verschieben"
   mute: "Stummschalten"
   notification_mode: "Benachrichtigungsmodus des Chats"

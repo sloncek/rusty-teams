@@ -1,5 +1,9 @@
 #import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
+#include "login_visibility.h"
+
+// Match the session's login-page wait so silent redirects stay in the background.
+static const int64_t LoginVisibilityDelay = 15 * NSEC_PER_SEC;
 
 // All WebKit objects and IPC responses are confined to the main thread.
 static void sendMessage(NSDictionary *message) {
@@ -37,7 +41,10 @@ static BOOL identityURL(NSURL *url) {
     return [hosts containsObject:parts.host.lowercaseString];
 }
 
-@interface TeamsView : NSObject <WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, NSWindowDelegate>
+@interface TeamsView : NSObject <WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, NSWindowDelegate> {
+    LoginVisibility _loginVisibility;
+    BOOL _manualWindow;
+}
 @property(nonatomic, strong) WKWebView *view;
 @property(nonatomic, strong) NSWindow *window;
 @property(nonatomic, copy) NSString *app;
@@ -202,7 +209,25 @@ static BOOL identityURL(NSURL *url) {
 - (void)command:(NSDictionary *)request {
     NSString *method = request[@"method"];
     NSDictionary *params = request[@"params"];
-    if ([method isEqual:@"Runtime.enable"] || [method isEqual:@"Runtime.disable"] ||
+    if ([method isEqual:@"Login.show"]) {
+        if (identityURL(_view.URL)) {
+            login_visibility_enter(&_loginVisibility);
+            login_visibility_requested(&_loginVisibility);
+            [NSApp activateIgnoringOtherApps:YES];
+            [_window makeKeyAndOrderFront:nil];
+        } else if (appURL(_view.URL, _app)) {
+            // Let the user inspect or change the current account in Teams itself.
+            _manualWindow = YES;
+            [NSApp activateIgnoringOtherApps:YES];
+            [_window makeKeyAndOrderFront:nil];
+        }
+        [self reply:request result:@{}];
+    } else if ([method isEqual:@"Login.verified"]) {
+        if (appURL(_view.URL, _app)) {
+            login_visibility_confirm(&_loginVisibility);
+        }
+        [self reply:request result:@{}];
+    } else if ([method isEqual:@"Runtime.enable"] || [method isEqual:@"Runtime.disable"] ||
         [method isEqual:@"Page.enable"] || [method isEqual:@"Page.disable"]) {
         [self reply:request result:@{}];
     } else if ([method isEqual:@"Runtime.evaluate"]) {
@@ -259,11 +284,24 @@ static BOOL identityURL(NSURL *url) {
     NSString *url = appURL(current, _app) ? current.absoluteString :
         [NSString stringWithFormat:@"%@://%@/", current.scheme ?: @"", current.host ?: @""];
     sendMessage(@{@"event":@"navigation", @"app":_app, @"url":url});
-    if (appURL(webView.URL, _app)) {
-        [_window orderOut:nil];
-    } else if ([webView.URL.scheme.lowercaseString isEqual:@"https"]) {
-        [NSApp activateIgnoringOtherApps:YES];
-        [_window makeKeyAndOrderFront:nil];
+    if (appURL(current, _app)) {
+        login_visibility_leave(&_loginVisibility);
+        if (!_manualWindow) [_window orderOut:nil];
+    } else if (identityURL(current)) {
+        BOOL entered = login_visibility_enter(&_loginVisibility);
+        if (_manualWindow) {
+            _manualWindow = NO;
+            login_visibility_requested(&_loginVisibility);
+        } else if (entered) {
+            uint64_t generation = _loginVisibility.generation;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, LoginVisibilityDelay), dispatch_get_main_queue(), ^{
+                if (!identityURL(self.view.URL) || !login_visibility_show(&self->_loginVisibility, generation)) return;
+                [NSApp activateIgnoringOtherApps:YES];
+                [self.window makeKeyAndOrderFront:nil];
+            });
+        }
+    } else {
+        login_visibility_leave(&_loginVisibility);
     }
 }
 - (void)webView:(WKWebView *)webView didStartProvisionalNavigation:(WKNavigation *)navigation {
@@ -320,6 +358,8 @@ static BOOL identityURL(NSURL *url) {
         [_popups removeObject:sender];
         return YES;
     }
+    if (identityURL(_view.URL)) login_visibility_dismiss(&_loginVisibility);
+    _manualWindow = NO;
     [sender orderOut:nil];
     return NO;
 }

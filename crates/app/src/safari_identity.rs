@@ -62,6 +62,7 @@ impl SafariIdentity {
             return Err(identity_error());
         }
         *identity = Some(actual.to_owned());
+        self.inner.login_verified();
         Ok(())
     }
 }
@@ -73,6 +74,9 @@ fn identity_error() -> Error {
 }
 
 impl Transport for SafariIdentity {
+    fn login_verified(&self) {
+        self.inner.login_verified();
+    }
     fn supports_cdp(&self) -> bool {
         false
     }

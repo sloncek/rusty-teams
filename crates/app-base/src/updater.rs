@@ -401,7 +401,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_keyless_build_installs_a_locally_staged_executable() {
+    fn a_keyless_build_refuses_a_locally_staged_executable() {
         use std::os::unix::fs::PermissionsExt as _;
 
         assert!(!crate::release_signature::required());
@@ -409,15 +409,12 @@ mod tests {
         let paths = install(directory.path());
         fs::write(&paths.update_exe, "#!/bin/sh\nexit 0\n").unwrap();
         fs::set_permissions(&paths.update_exe, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(check(&paths));
-        install_and_relaunch(&paths).unwrap();
-        assert_eq!(
-            fs::read_to_string(&paths.exe).unwrap(),
-            "#!/bin/sh\nexit 0\n"
-        );
-        assert_eq!(fs::read_to_string(&paths.old_exe).unwrap(), "old");
-        assert!(!paths.update_exe.exists());
-        assert!(!paths.version_file.exists());
+        assert!(!check(&paths));
+        assert!(install_and_relaunch(&paths).is_err());
+        assert_eq!(fs::read_to_string(&paths.exe).unwrap(), "old");
+        assert!(!paths.old_exe.exists());
+        assert!(paths.update_exe.exists());
+        assert!(paths.version_file.exists());
     }
 
     #[test]

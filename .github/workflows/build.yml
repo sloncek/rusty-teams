@@ -27,6 +27,17 @@ env:
   TEAMS_RELEASE_PUBLIC_KEY: ${{ vars.RELEASE_PUBLIC_KEY }}
 
 jobs:
+  tests:
+    uses: ./.github/workflows/test.yml
+    permissions:
+      contents: read
+      pull-requests: read
+
+  security-audit:
+    uses: ./.github/workflows/security-audit.yml
+    permissions:
+      contents: read
+
   linux:
     name: Linux
     # The oldest supported Ubuntu LTS: the binary needs the glibc it was built
@@ -241,10 +252,8 @@ jobs:
 
   release:
     name: Release
-    needs: [linux, windows, windows-arm, macos]
-    # A failed platform must not hide the artifacts the other jobs already uploaded.
-    # The job stays red afterwards when an expected asset is missing.
-    if: always() && !cancelled() && startsWith(github.ref, 'refs/tags/v')
+    needs: [tests, security-audit, linux, windows, windows-arm, macos]
+    if: success() && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -289,6 +298,8 @@ jobs:
         run: |
           set -euo pipefail
           ver="${TAG#v}"
+          cargo_version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          [[ "$ver" == "$cargo_version" ]] || { echo "Tag does not match Cargo version" >&2; exit 1; }
           mkdir release
           missing=()
           take() {
@@ -317,6 +328,9 @@ jobs:
           if (( ${#packages[@]} )); then
             # deb, rpm, AppImage and its .zsync. The AppImage update information looks for that .zsync name.
             cp "${packages[@]}" release/
+            for extension in deb rpm AppImage AppImage.zsync; do
+              compgen -G "dist/teams-linux-packages/*.$extension" >/dev/null || missing+=("linux-$extension")
+            done
           else
             missing+=("linux-packages")
           fi
@@ -345,6 +359,14 @@ jobs:
             echo "complete=true" >> "$GITHUB_OUTPUT"
             echo "missing=" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Require complete platform assets
+        if: steps.package.outputs.complete != 'true'
+        env:
+          MISSING: ${{ steps.package.outputs.missing }}
+        run: |
+          echo "Release blocked. Missing assets: $MISSING" >&2
+          exit 1
 
       # Signs the binaries the self-update installs. A build that carries the public key refuses an update without its .sig.
       - name: Sign update binaries
@@ -378,11 +400,10 @@ jobs:
           mv "$RUNNER_TEMP/SHA256SUMS" SHA256SUMS
           cat SHA256SUMS
 
-      # A Sigstore outage must not hold back the assets; the last step turns the job red instead.
+      # Publish only when provenance has been generated successfully.
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         id: attest
         if: steps.package.outputs.publish == 'true'
-        continue-on-error: true
         with:
           subject-path: release/*
 
@@ -397,7 +418,7 @@ jobs:
           files: release/*
           body_path: ${{ runner.temp }}/notes.md
           prerelease: ${{ contains(github.ref_name, '-') }}
-          draft: ${{ contains(github.ref_name, '-alpha.') }}
+          draft: ${{ contains(github.ref_name, '-alpha.') && github.repository != 'sloncek/rusty-teams' }}
 
       # Points the Homebrew cask (Casks/rusty-teams.rb) at a stable release. Never moves it back.
       - name: Update Homebrew cask
@@ -431,16 +452,4 @@ jobs:
             git push origin HEAD:main && exit 0
             sleep $((attempt * 5))
           done
-          exit 1
-
-      - name: Fail when an asset is missing
-        if: always() && !cancelled() && steps.package.outputs.complete != 'true'
-        run: |
-          echo "Published the assets that were built. Still missing: ${{ steps.package.outputs.missing }}"
-          exit 1
-
-      - name: Fail when the attestation is missing
-        if: always() && !cancelled() && steps.attest.outcome == 'failure'
-        run: |
-          echo "Published without build provenance. Re-run the Release job to attest the assets."
           exit 1

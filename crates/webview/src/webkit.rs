@@ -135,6 +135,27 @@ pub struct WebKitTransport {
 }
 
 impl WebKitTransport {
+    fn notify(&self, method: &str) {
+        if let Some(inner) = &self.inner {
+            // Notifications have no pending response. The host processes them in pipe order.
+            let _ = inner
+                .writer
+                .send(json!({"id": 0, "app": "teams", "method": method}));
+        }
+    }
+
+    pub fn open_login_window(&self) {
+        self.notify("Login.show");
+    }
+
+    pub fn stop(&self) {
+        if let Some(child) = &self.child {
+            let mut child = child.lock().unwrap();
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
     pub fn start(path: &Path, apps: &'static [App]) -> Arc<Self> {
         let apps = apps.iter().copied().collect();
         let host = Self::spawn(path);
@@ -271,15 +292,15 @@ impl WebKitTransport {
 
 impl Drop for WebKitTransport {
     fn drop(&mut self) {
-        if let Some(child) = &self.child {
-            let mut child = child.lock().unwrap();
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        self.stop();
     }
 }
 
 impl Transport for WebKitTransport {
+    fn login_verified(&self) {
+        self.notify("Login.verified");
+    }
+
     fn supports_cdp(&self) -> bool {
         false
     }

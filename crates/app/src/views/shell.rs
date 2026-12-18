@@ -349,11 +349,11 @@ fn shell_event(event: &AppEvent) -> bool {
 
 impl AppShell {
     #[cfg(test)]
-    #[cfg(test)]
     pub(crate) fn switcher_open(&self) -> bool {
         self.switcher.is_some()
     }
 
+    #[cfg(test)]
     pub(crate) fn set_update_status(&mut self, update: UpdateStatus, cx: &mut Context<Self>) {
         self.update = update;
         cx.notify();
@@ -541,6 +541,9 @@ impl AppShell {
                     this.save_view_soon(cx);
                     this.leave_calendar_on_selection(cx);
                     this.reopen_restored_thread(window, cx);
+                }
+                if matches!(event, AppEvent::Jump) {
+                    this.leave_calendar_on_selection(cx);
                 }
                 if matches!(event, AppEvent::Forward) {
                     this.open_forward_dialog(window, cx);
@@ -804,7 +807,19 @@ impl AppShell {
         }
     }
 
-    fn sync_shown(&mut self, calendar_open: bool, calls_open: bool, cx: &mut Context<Self>) {
+    fn sync_shown(
+        &mut self,
+        calendar_open: bool,
+        calls_open: bool,
+        conversation_covered: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.update(cx, |state, _| {
+            state.conversation_covered = conversation_covered
+        });
+        self.conversation.update(cx, |conversation, cx| {
+            conversation.set_covered(conversation_covered, cx)
+        });
         if self.calendar_shown != calendar_open {
             self.calendar_shown = calendar_open;
             self.calendar
@@ -1436,6 +1451,26 @@ impl AppShell {
                     }))
                     .into_any_element()
             });
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let way_home = way_home.or_else(|| {
+            let state = self.state.read(cx);
+            (stalled
+                && matches!(
+                    state.connection,
+                    crate::backend::ConnectionState::LoginRequired
+                )
+                && state.browser.is_some())
+            .then(|| {
+                super::connection_banner::banner_button("splash-sign-in", tr("auth.sign_in"))
+                    .debug_selector(|| "shell/splash-sign-in".into())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(browser) = &this.state.read(cx).browser {
+                            browser.open_login_window(true);
+                        }
+                    }))
+                    .into_any_element()
+            })
+        });
         let corners = gpui_kit::component::window_corner_radii(window, cx);
         self.splash.render(&phase, way_home, corners, cx)
     }
@@ -1575,11 +1610,17 @@ impl Render for AppShell {
         let calendar_open = calendar_tab;
         let calls_open = calls_tab;
         let show_sidebar = !calendar_open && !calls_open;
-        self.sync_shown(calendar_open, calls_open, cx);
+        let quick_view_open = chats_tab && self.state.read(cx).quick_view.is_some();
+        let manage_team_open =
+            !calendar_tab && !calls_tab && self.state.read(cx).manage_team.is_some();
+        self.sync_shown(
+            calendar_open,
+            calls_open,
+            calendar_open || calls_open || quick_view_open || manage_team_open,
+            cx,
+        );
         let show_apps = rail_folded.then(|| self.show_apps_button(cx));
         let state = self.state.read(cx);
-        let quick_view_open = chats_tab && state.quick_view.is_some();
-        let manage_team_open = !calendar_tab && !calls_tab && state.manage_team.is_some();
         let banner = state
             .connection_banner_text()
             .filter(|_| !self.splash.is_up())

@@ -1,6 +1,7 @@
 name: Rust dependency audit
 
 on:
+  workflow_call:
   pull_request:
   push:
     branches: [main]
