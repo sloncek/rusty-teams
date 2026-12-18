@@ -475,6 +475,7 @@ app_menu:
   menu_window: "Okno"
 sign_out:
   title: "Odhlásiť sa?"
+  safari: "Safari zdieľa reláciu prehliadača s inými aplikáciami. Týmto sa odstránia údaje Rusty Teams. Ak chcete ukončiť aj prihlásenie v Safari, odhláste sa v Safari zo služby Microsoft."
   body: "Aplikácia %{app} sa reštartuje a odstráni tento účet zo zariadenia vrátane prihlásenia, uložených chatov, konceptov a nastavení aplikácie. Vaše chaty zostanú v Teams."
   in_call: "Stále ste v hovore. Odhlásením sa hovor ukončí."
   demo: "V demo režime sa nemožno odhlásiť."
@@ -1901,6 +1902,16 @@ fun_picker:
   recent: Nedávno použité
   custom: Vlastné
   all_emojis: Všetky emoji
+  category:
+    smileys: Emotikony a výrazy
+    people: Ľudia a telo
+    animals: Zvieratá a príroda
+    food: Jedlo a nápoje
+    travel: Cestovanie a miesta
+    activities: Aktivity
+    objects: Predmety
+    symbols: Symboly
+    flags: Vlajky
   search_emoji: Hľadať emoji
   search_gifs: Hľadať GIF-y
   search_stickers: Hľadať nálepky
@@ -2722,6 +2733,8 @@ errors:
     delivery_failed: "doručenie zlyhalo: %{error}"
     exited_with_code: "ukončené s kódom %{code}"
   browser:
+    safari_personal: "Osobné Teams vyžaduje Chrome alebo Firefox, kým Safari nedokáže overiť osobný účet."
+    safari_named_account: "Safari zdieľa profil prehliadača. Pomenované účty vyžadujú Chrome alebo Firefox s oddeleným profilom."
     no_browser: "na adrese %{endpoint} nie je dostupný prehliadač"
     chrome_not_found: "Chrome sa nenašiel: %{error}"
     environment: "nemožno načítať prostredie Windows: %{error}"
