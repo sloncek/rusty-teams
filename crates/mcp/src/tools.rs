@@ -9,7 +9,8 @@ use chrono::{DateTime, Utc};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CallToolResult, ContentBlock, CustomRequest, CustomResult, ErrorData, Implementation,
+    CallToolResult, ContentBlock, CustomRequest, CustomResult, ErrorData, GetSkillRequestParams,
+    GetSkillResult, Implementation, ListSkillsResult,
     ListResourcesResult, PaginatedRequestParams, ProgressNotificationParam,
     ReadResourceRequestParams, ReadResourceResponse, RequestMetaObject, ServerCapabilities,
     ServerConfig,
@@ -1276,6 +1277,27 @@ impl ServerHandler for TeamsTools {
         context: RequestContext<RoleServer>,
     ) -> Result<CustomResult, ErrorData> {
         crate::skills::handle_custom(&request, supports_cache_hints(&context))
+    }
+
+    // rmcp 3.9 dispatches skills as typed requests before on_custom_request.
+    async fn list_skills(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListSkillsResult, ErrorData> {
+        crate::skills::list_result(supports_cache_hints(&context))
+            .result_as()
+            .map_err(|_| ErrorData::internal_error("invalid skills list", None))
+    }
+
+    async fn get_skill(
+        &self,
+        request: GetSkillRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<GetSkillResult, ErrorData> {
+        crate::skills::get_result(&request.uri, supports_cache_hints(&context))?
+            .result_as()
+            .map_err(|_| ErrorData::internal_error("invalid skill", None))
     }
 
     async fn list_resources(
