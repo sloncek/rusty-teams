@@ -110,6 +110,16 @@ fn rail_items(
             badge: count_badge_for(running),
         });
     }
+    #[cfg(target_os = "macos")]
+    if std::env::var_os("RUSTY_TEAMS_MESSENGER_PREVIEW").is_some() {
+        items.push(RailItem {
+            tab: SidebarTab::Messenger,
+            label: "Messenger".to_owned(),
+            shortcut_label: "Open Messenger",
+            icon: IconName::MessageSquare,
+            badge: RailBadge::None,
+        });
+    }
     items
 }
 

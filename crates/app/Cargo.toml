@@ -64,3 +64,4 @@ gpui-pre-linux = { version = "=0.3.8", default-features = false }
 browser.workspace = true
 webview.workspace = true
 objc2 = "0.6"
+raw-window-handle = "0.6"

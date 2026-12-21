@@ -24,6 +24,8 @@ use super::downloads_dialog::downloads_button;
 use super::forward_dialog::{ForwardDialog, ForwardDialogEvent};
 use super::lightbox::Lightbox;
 use super::manage_team_page::ManageTeamPage;
+#[cfg(target_os = "macos")]
+use super::messenger_preview::MessengerPreview;
 use super::notice_toast::NoticeToasts;
 use super::profile_card::{ProfileCard, ProfileCardEvent};
 use super::quick_view_pane::{QuickViewEvent, QuickViewPane};
@@ -278,6 +280,8 @@ pub struct AppShell {
     rail_flyout_at_press: bool,
     sidebar: Entity<SidebarView>,
     calendar: Entity<CalendarView>,
+    #[cfg(target_os = "macos")]
+    messenger_preview: Option<MessengerPreview>,
     quick_pane: Entity<QuickViewPane>,
     manage_team_page: Entity<ManageTeamPage>,
     calls_page: Entity<CallsPage>,
@@ -327,7 +331,16 @@ pub struct AppShell {
 }
 
 fn covers_conversation(tab: SidebarTab) -> bool {
-    matches!(tab, SidebarTab::Calendar | SidebarTab::Calls)
+    matches!(tab, SidebarTab::Calendar | SidebarTab::Calls) || {
+        #[cfg(target_os = "macos")]
+        {
+            tab == SidebarTab::Messenger
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
+    }
 }
 
 fn shell_event(event: &AppEvent) -> bool {
@@ -659,6 +672,8 @@ impl AppShell {
             rail_flyout_at_press: false,
             sidebar,
             calendar,
+            #[cfg(target_os = "macos")]
+            messenger_preview: None,
             quick_pane,
             manage_team_page,
             calls_page,
@@ -1533,6 +1548,7 @@ impl AppShell {
         &self,
         show_sidebar: bool,
         calendar_open: bool,
+        messenger_open: bool,
         quick_view_open: bool,
         calls_open: bool,
         manage_team_open: bool,
@@ -1573,6 +1589,12 @@ impl AppShell {
                     }),
             )
             .child(match () {
+                #[cfg(target_os = "macos")]
+                _ if messenger_open => self
+                    .messenger_preview
+                    .as_ref()
+                    .map(|preview| preview.slot().into_any_element())
+                    .unwrap_or_else(|| div().into_any_element()),
                 _ if calls_open => self
                     .calls_page
                     .clone()
@@ -1659,19 +1681,59 @@ impl Render for AppShell {
         self.toasts
             .update_failed(update_failure.as_deref(), window, cx);
         let calendar_tab = self.sidebar.read(cx).tab() == SidebarTab::Calendar;
+        #[cfg(target_os = "macos")]
+        let messenger_tab = self.sidebar.read(cx).tab() == SidebarTab::Messenger;
+        #[cfg(not(target_os = "macos"))]
+        let messenger_tab = false;
         let chats_tab = self.sidebar.read(cx).tab() == SidebarTab::Chats;
         let calls_tab = self.sidebar.read(cx).tab() == SidebarTab::Calls;
         let splash = self.render_splash(window, cx);
         let calendar_open = calendar_tab;
+        let messenger_open = messenger_tab;
+        #[cfg(target_os = "macos")]
+        {
+            let profile_dir = self
+                .state
+                .read(cx)
+                .account
+                .data_local_dir()
+                .and_then(|root| {
+                    let state = self.state.read(cx);
+                    let organization = state.org()?;
+                    let id = uuid::Uuid::parse_str(&organization.id).ok()?;
+                    let person = state.directory.me.as_ref()?;
+                    let user = person.user_id.rsplit(':').next()?;
+                    let user_id = uuid::Uuid::parse_str(user).ok()?;
+                    Some(
+                        root.join("messenger-preview")
+                            .join(id.to_string())
+                            .join(user_id.to_string()),
+                    )
+                });
+            let should_show = messenger_open && profile_dir.is_some();
+            if self.messenger_preview.as_ref().is_some_and(|preview| {
+                !should_show || Some(preview.profile_dir()) != profile_dir.as_deref()
+            }) {
+                if let Some(preview) = &self.messenger_preview {
+                    preview.close();
+                }
+                self.messenger_preview.take();
+            }
+            if should_show && self.messenger_preview.is_none() {
+                self.messenger_preview = profile_dir.map(MessengerPreview::new);
+            }
+        }
         let calls_open = calls_tab;
-        let show_sidebar = !calendar_open && !calls_open;
+        let show_sidebar = !calendar_open && !calls_open && !messenger_open;
         let quick_view_open = chats_tab && self.state.read(cx).quick_view.is_some();
-        let manage_team_open =
-            !calendar_tab && !calls_tab && self.state.read(cx).manage_team.is_some();
+        let manage_team_open = !calendar_tab
+            && !calls_tab
+            && !messenger_tab
+            && self.state.read(cx).manage_team.is_some();
         self.sync_shown(
             calendar_open,
             calls_open,
-            calendar_open || calls_open || quick_view_open || manage_team_open,
+            calendar_open || calls_open || messenger_open || quick_view_open || manage_team_open,
             cx,
         );
         let show_apps = rail_folded.then(|| self.show_apps_button(cx));
@@ -1961,6 +2023,7 @@ impl Render for AppShell {
                         self.islands(
                             show_sidebar,
                             calendar_open,
+                            messenger_open,
                             quick_view_open,
                             calls_open,
                             manage_team_open,
