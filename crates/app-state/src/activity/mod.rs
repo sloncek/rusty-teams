@@ -3,7 +3,7 @@ pub mod feed;
 pub mod server;
 pub mod service;
 
-pub use feed::{Actor, Entry, Filter, Kind};
+pub use feed::{Actor, CalendarActivity, Entry, Filter, Kind};
 pub use service::ActivityCenter;
 
 use crate::notify::Preview;

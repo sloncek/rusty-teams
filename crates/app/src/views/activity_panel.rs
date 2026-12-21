@@ -51,10 +51,12 @@ pub const ACTIVITY_PROPOSALS_TAG: &str = "shell/islands/sidebar/activity-proposa
 
 pub enum ActivityPanelEvent {
     OpenSettings,
+    OpenCalendar(crate::activity::CalendarActivity),
     Open {
         conversation_id: String,
         message_id: String,
         link: Option<String>,
+        block_external: bool,
     },
 }
 
@@ -138,6 +140,12 @@ impl ActivityPanel {
         let Some(entry) = self.activity.read(cx).feed().get(id) else {
             return;
         };
+        if let Some(calendar) = entry.calendar.clone() {
+            self.activity
+                .update(cx, |activity, cx| activity.mark_read(id, cx));
+            cx.emit(ActivityPanelEvent::OpenCalendar(calendar));
+            return;
+        }
         let stored_reply = entry.reply_id.clone().filter(|reply_id| {
             self.app
                 .read(cx)
@@ -149,6 +157,7 @@ impl ActivityPanel {
             conversation_id: entry.conversation_id.clone(),
             message_id: stored_reply.unwrap_or_else(|| entry.message_id.clone()),
             link: entry.link.clone(),
+            block_external: entry.block_external,
         };
         self.activity
             .update(cx, |activity, cx| activity.mark_read(id, cx));
@@ -397,6 +406,7 @@ impl ActivityPanel {
             conversation_id: pending.conversation_id.clone(),
             message_id: pending.jump_message_id().to_owned(),
             link: None,
+            block_external: false,
         });
     }
 }

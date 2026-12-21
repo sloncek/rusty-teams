@@ -459,15 +459,27 @@ impl AppShell {
                     ActivityPanelEvent::OpenSettings => this.state.update(cx, |state, cx| {
                         state.open_settings(SettingsSection::Notifications, cx)
                     }),
+                    ActivityPanelEvent::OpenCalendar(calendar) => {
+                        this.open_activity_calendar(calendar, cx);
+                    }
                     ActivityPanelEvent::Open {
                         conversation_id,
                         message_id,
                         link,
+                        block_external,
                     } => {
-                        if !this.open_message(conversation_id, message_id, cx)
-                            && let Some(link) = link
-                        {
-                            app_base::open_link::open_url(cx, link);
+                        if !this.open_message(conversation_id, message_id, cx) {
+                            if *block_external {
+                                this.state.update(cx, |state, cx| {
+                                    state.raise_notice(
+                                        tr("calendar.activity_unavailable"),
+                                        None,
+                                        cx,
+                                    )
+                                });
+                            } else if let Some(link) = link {
+                                app_base::open_link::open_url(cx, link);
+                            }
                         }
                     }
                 },
@@ -1065,6 +1077,31 @@ impl AppShell {
         .detach();
         self.switcher = Some(switcher);
         cx.notify();
+    }
+
+    fn open_activity_calendar(
+        &mut self,
+        activity: &crate::activity::CalendarActivity,
+        cx: &mut Context<Self>,
+    ) {
+        let state = self.state.read(cx);
+        if !state.calendar_available() {
+            self.state.update(cx, |state, cx| {
+                state.raise_notice(tr("calendar.activity_unavailable"), None, cx)
+            });
+            return;
+        }
+        if activity.start.is_none() {
+            self.state.update(cx, |state, cx| {
+                state.raise_notice(tr("calendar.activity_unavailable"), None, cx)
+            });
+            return;
+        }
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.show_calendar(cx));
+        self.state.update(cx, |state, cx| {
+            state.open_calendar_activity(activity.clone(), cx)
+        });
     }
 
     fn open_message(

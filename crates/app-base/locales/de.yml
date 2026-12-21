@@ -1020,6 +1020,8 @@ calls:
     layout: "Layout"
     only_while_sharing: "Nur während einer Freigabe"
 calendar:
+  activity_unavailable: "Dieses Kalenderereignis ist nicht verfügbar."
+  activity_missing: "Dieses Ereignis wurde möglicherweise abgesagt oder ist nicht mehr verfügbar. Das Datum wird angezeigt."
   peek:
     all_day: Ganztägig
     teams_meeting: Microsoft Teams-Besprechung

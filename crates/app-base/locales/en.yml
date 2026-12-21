@@ -1020,6 +1020,8 @@ calls:
     layout: "Layout"
     only_while_sharing: "Only while someone shares"
 calendar:
+  activity_unavailable: "This calendar event is unavailable."
+  activity_missing: "This event may have been canceled or is no longer available. Showing its date."
   peek:
     all_day: All day
     teams_meeting: Microsoft Teams meeting
