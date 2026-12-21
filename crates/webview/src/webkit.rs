@@ -354,6 +354,9 @@ impl Transport for WebKitTransport {
                     tokio::select! {
                         command = commands.recv() => {
                             let Some(mut command) = command else { break };
+                            if !command.begin_dispatch() {
+                                continue;
+                            }
                             let method = command.method.clone();
                             let params = command.params.clone();
                             let result = tokio::select! {

@@ -221,6 +221,11 @@ impl AppState {
         self.load_calendar_week(cx);
     }
 
+    /// Cancel a pending Activity calendar navigation when another view opens.
+    pub fn drop_calendar_event_peek_target(&mut self) {
+        self.calendar_week.activity_target = None;
+    }
+
     /// Navigate first, then resolve the occurrence after the requested range loads.
     pub fn open_calendar_activity(
         &mut self,

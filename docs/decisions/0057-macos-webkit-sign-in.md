@@ -3,7 +3,7 @@ status: proposed
 date: 2026-12-16
 ---
 
-# 0046: Use a private WebKit host for macOS work sign-in
+# 0057: Use a private WebKit host for macOS work sign-in
 
 ## Context
 
