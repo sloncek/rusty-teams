@@ -99,6 +99,8 @@ pub enum LoadedOrgsEvent {
     Shown { open: Option<OpenTarget> },
     /// A guest org was stopped; its views go.
     Closed(Entity<AppState>),
+    #[cfg(target_os = "macos")]
+    CallChanged,
 }
 
 impl EventEmitter<LoadedOrgsEvent> for LoadedOrgs {}
@@ -183,7 +185,11 @@ impl LoadedOrgs {
                 self.start_waiting(cx);
             }
             AppEvent::Sidebar => self.share_unread(&state, cx),
-            AppEvent::Call => self.follow_call(cx),
+            AppEvent::Call => {
+                self.follow_call(cx);
+                #[cfg(target_os = "macos")]
+                cx.emit(LoadedOrgsEvent::CallChanged);
+            }
             _ => {}
         }
     }
@@ -505,6 +511,8 @@ impl MainRoot {
                 cx.notify();
             }
             LoadedOrgsEvent::Closed(state) => self.shells.retain(|(known, _)| known != state),
+            #[cfg(target_os = "macos")]
+            LoadedOrgsEvent::CallChanged => self.shown.update(cx, |_, cx| cx.notify()),
         }
     }
 
