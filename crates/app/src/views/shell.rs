@@ -1710,7 +1710,14 @@ impl Render for AppShell {
                             .join(user_id.to_string()),
                     )
                 });
-            let should_show = messenger_open && profile_dir.is_some();
+            let sharing_screen = crate::loaded_orgs::call_holder(cx).is_some_and(|owner| {
+                owner
+                    .read(cx)
+                    .call
+                    .as_ref()
+                    .is_some_and(|call| call.model.local_share_source.is_some())
+            });
+            let should_show = messenger_open && profile_dir.is_some() && !sharing_screen;
             if self.messenger_preview.as_ref().is_some_and(|preview| {
                 !should_show || Some(preview.profile_dir()) != profile_dir.as_deref()
             }) {
