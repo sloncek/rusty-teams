@@ -1033,6 +1033,8 @@ calls:
     layout: "Układ"
     only_while_sharing: "Tylko gdy ktoś udostępnia"
 calendar:
+  activity_unavailable: "To wydarzenie w kalendarzu jest niedostępne."
+  activity_missing: "To wydarzenie mogło zostać anulowane lub jest już niedostępne. Wyświetlana jest jego data."
   peek:
     all_day: Cały dzień
     teams_meeting: Spotkanie w aplikacji Microsoft Teams

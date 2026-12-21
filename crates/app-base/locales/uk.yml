@@ -1033,6 +1033,8 @@ calls:
     layout: "Макет"
     only_while_sharing: "Лише під час демонстрації"
 calendar:
+  activity_unavailable: "Ця подія календаря недоступна."
+  activity_missing: "Цю подію могло бути скасовано або вона більше недоступна. Показано її дату."
   peek:
     all_day: Увесь день
     teams_meeting: Нарада Microsoft Teams

@@ -1033,6 +1033,8 @@ calls:
     layout: "版面配置"
     only_while_sharing: "僅在有人分享時顯示"
 calendar:
+  activity_unavailable: "此行事曆活動無法使用。"
+  activity_missing: "此活動可能已取消或不再可用。正在顯示其日期。"
   peek:
     all_day: 全天
     teams_meeting: Microsoft Teams 會議

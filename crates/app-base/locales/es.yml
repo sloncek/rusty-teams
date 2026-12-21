@@ -554,6 +554,8 @@ calls:
     details_placeholder: Añadir detalles
     teams_link_added: Se añade el enlace de la reunión de Teams
 calendar:
+  activity_unavailable: "Este evento del calendario no está disponible."
+  activity_missing: "Es posible que este evento se haya cancelado o ya no esté disponible. Se muestra su fecha."
   peek:
     all_day: Todo el día
     teams_meeting: Reunión de Microsoft Teams

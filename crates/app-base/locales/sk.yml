@@ -1033,6 +1033,8 @@ calls:
     layout: "Rozloženie"
     only_while_sharing: "Iba počas zdieľania obsahu"
 calendar:
+  activity_unavailable: "Táto udalosť kalendára nie je dostupná."
+  activity_missing: "Táto udalosť mohla byť zrušená alebo už nie je dostupná. Zobrazuje sa jej dátum."
   peek:
     all_day: Celý deň
     teams_meeting: Schôdza v Microsoft Teams

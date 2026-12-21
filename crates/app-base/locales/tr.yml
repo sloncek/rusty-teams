@@ -1033,6 +1033,8 @@ calls:
     layout: Düzen
     only_while_sharing: Yalnızca biri paylaşırken
 calendar:
+  activity_unavailable: "Bu takvim etkinliği kullanılamıyor."
+  activity_missing: "Bu etkinlik iptal edilmiş veya artık kullanılamıyor olabilir. Tarihi gösteriliyor."
   peek:
     all_day: Tüm gün
     teams_meeting: Microsoft Teams toplantısı

@@ -1033,6 +1033,8 @@ calls:
     layout: "레이아웃"
     only_while_sharing: "누군가 공유하는 동안만"
 calendar:
+  activity_unavailable: "이 캘린더 이벤트를 사용할 수 없습니다."
+  activity_missing: "이 이벤트가 취소되었거나 더 이상 사용할 수 없을 수 있습니다. 날짜를 표시합니다."
   peek:
     all_day: "하루 종일"
     teams_meeting: "Microsoft Teams 모임"

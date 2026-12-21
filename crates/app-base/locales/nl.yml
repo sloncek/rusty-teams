@@ -554,6 +554,8 @@ calls:
     details_placeholder: Details toevoegen
     teams_link_added: De koppeling naar de Teams-vergadering is toegevoegd
 calendar:
+  activity_unavailable: "Deze agenda-afspraak is niet beschikbaar."
+  activity_missing: "Deze afspraak is mogelijk geannuleerd of niet meer beschikbaar. De datum wordt weergegeven."
   peek:
     all_day: Hele dag
     teams_meeting: Microsoft Teams-vergadering

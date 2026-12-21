@@ -997,6 +997,8 @@ calls:
     layout: "レイアウト"
     only_while_sharing: "だれかが共有している間のみ"
 calendar:
+  activity_unavailable: "このカレンダーの予定は利用できません。"
+  activity_missing: "この予定はキャンセルされたか、利用できなくなった可能性があります。日付を表示します。"
   peek:
     all_day: 終日
     teams_meeting: Microsoft Teams 会議

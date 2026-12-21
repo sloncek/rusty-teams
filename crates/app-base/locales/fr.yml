@@ -1033,6 +1033,8 @@ calls:
     layout: "Disposition"
     only_while_sharing: "Uniquement pendant un partage"
 calendar:
+  activity_unavailable: "Cet événement de calendrier est indisponible."
+  activity_missing: "Cet événement a peut-être été annulé ou n’est plus disponible. Affichage de sa date."
   peek:
     all_day: Toute la journée
     teams_meeting: Réunion Microsoft Teams

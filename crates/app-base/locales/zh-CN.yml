@@ -1032,6 +1032,8 @@ calls:
     layout: "布局"
     only_while_sharing: "仅在有人共享时可用"
 calendar:
+  activity_unavailable: "此日历活动不可用。"
+  activity_missing: "此活动可能已取消或不再可用。正在显示其日期。"
   peek:
     all_day: 全天
     teams_meeting: Microsoft Teams 会议
