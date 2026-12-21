@@ -253,6 +253,19 @@ mod tests {
     }
 
     #[test]
+    fn unknown_notifications_cannot_open_external_links() {
+        let mut unknown = item("unknownActivity", "");
+        unknown.tap_url = Some("msteams:/example".into());
+        assert!(entry_of(&unknown).block_external);
+        unknown.activity_type = "msGraph".into();
+        assert!(entry_of(&unknown).block_external);
+        unknown.activity_subtype = "recapIsReadyV2".into();
+        assert!(!entry_of(&unknown).block_external);
+        unknown.activity_type = "thirdParty".into();
+        assert!(!entry_of(&unknown).block_external);
+    }
+
+    #[test]
     fn dated_recaps_and_chat_messages_keep_their_existing_targets() {
         let mut recap = item("msGraph", "recapIsReadyV2");
         recap.event_start_ms = Some(1793865600000);
