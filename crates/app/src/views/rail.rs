@@ -111,7 +111,9 @@ fn rail_items(
         });
     }
     #[cfg(target_os = "macos")]
-    if std::env::var_os("RUSTY_TEAMS_MESSENGER_PREVIEW").is_some() {
+    if option_env!("RUSTY_TEAMS_MESSENGER_PREVIEW").is_some()
+        || std::env::var_os("RUSTY_TEAMS_MESSENGER_PREVIEW").is_some()
+    {
         items.push(RailItem {
             tab: SidebarTab::Messenger,
             label: "Messenger".to_owned(),
