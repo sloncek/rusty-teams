@@ -1,0 +1,46 @@
+name: Build Alpha 6 Apple Silicon on Intel macOS
+
+on:
+  push:
+    branches: [build/alpha6-macos-intel]
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-15-intel
+    timeout-minutes: 120
+    env:
+      MACOS_TARGET: aarch64-apple-darwin
+      RELEASE_COMMIT: 8659eea0767796cc8203e72bd255758558d4c02f
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.RELEASE_COMMIT }}
+          persist-credentials: false
+      - name: Verify source and host
+        run: |
+          test "$(git rev-parse HEAD)" = "$RELEASE_COMMIT"
+          test "$(uname -m)" = x86_64
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: 1.100.1
+          targets: aarch64-apple-darwin
+      - name: Cross-build and verify Apple Silicon installer
+        run: |
+          set -euo pipefail
+          scripts/build-macos.sh crates/app teams
+          dir=target/aarch64-apple-darwin/release
+          scripts/package-macos-dmg.sh "$dir/Rusty Teams.app" "$dir/teams-macos-arm64.dmg"
+          scripts/macos/verify-dmg.sh "$dir/teams-macos-arm64.dmg"
+          cd "$dir"
+          shasum -a 256 teams-macos.zip teams-macos-arm64.dmg > SHA256SUMS-macos
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: alpha6-macos-arm64
+          path: |
+            target/aarch64-apple-darwin/release/teams-macos.zip
+            target/aarch64-apple-darwin/release/teams-macos-arm64.dmg
+            target/aarch64-apple-darwin/release/SHA256SUMS-macos
+          if-no-files-found: error
