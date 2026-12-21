@@ -483,6 +483,7 @@ app_menu:
   menu_view: "视图"
   menu_window: "窗口"
 sign_out:
+  safari: "Safari 与其他应用共享浏览器会话。此操作会移除 Rusty Teams 数据；如需结束 Safari 登录，请另外在 Safari 中退出 Microsoft 帐户。"
   title: "要注销吗？"
   body: "%{app} 将重启并从此设备移除该帐户及其登录信息、缓存的聊天、草稿和应用设置。你的聊天仍保留在 Teams 中。"
   in_call: "你仍在通话中。注销会挂断通话。"
@@ -2759,6 +2760,8 @@ errors:
     delivery_failed: "送达失败：%{error}"
     exited_with_code: "已退出，退出代码为 %{code}"
   browser:
+    safari_personal: "在 Safari 能验证个人帐户身份之前，个人版 Teams 需要使用 Chrome 或 Firefox。"
+    safari_named_account: "Safari 共用浏览器配置文件。具名帐户需要使用具有独立配置文件的 Chrome 或 Firefox。"
     no_browser: "在 %{endpoint} 上找不到浏览器"
     chrome_not_found: "未找到 Chrome：%{error}"
     environment: "无法读取 Windows 环境：%{error}"
