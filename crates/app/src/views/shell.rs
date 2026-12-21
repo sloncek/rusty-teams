@@ -344,6 +344,11 @@ fn covers_conversation(tab: SidebarTab) -> bool {
 }
 
 fn shell_event(event: &AppEvent) -> bool {
+    // Sharing starts and stops through Call events. Repaint immediately so the
+    // native Messenger view cannot remain over a Teams screen share.
+    if cfg!(target_os = "macos") && matches!(event, AppEvent::Call) {
+        return true;
+    }
     matches!(
         event,
         AppEvent::Status
