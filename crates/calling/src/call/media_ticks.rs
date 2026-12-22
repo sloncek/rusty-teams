@@ -457,6 +457,7 @@ pub(super) async fn on_reconnect_timeout(
     state: &mut CallState,
     report: &mut CallReport,
 ) -> Result<DriveStep> {
+    s.local_video.stop_picker_frames_before_end();
     advance(state, CallSignal::ReconnectTimedOut, control);
     return Ok(DriveStep::Stop);
 
@@ -475,6 +476,7 @@ pub(super) async fn on_leave(
     state: &mut CallState,
     report: &mut CallReport,
 ) -> Result<DriveStep> {
+    s.local_video.stop_picker_frames_before_end();
     advance(state, CallSignal::LocalLeave, control);
     return Ok(DriveStep::Stop);
 
@@ -515,7 +517,9 @@ pub(super) async fn on_next_peer_timeout(
             s.local_video.stop_camera();
             control.send(CallUpdate::Camera(false));
         }
-        if s.share_pending.take().is_some() && s.local_video.drop_unstarted_portal() {
+        if (s.share_pending.take().is_some() || s.local_video.uses_macos_picker())
+            && drop_unstarted_portal(&mut s.local_video, control)
+        {
             sync_software_audio(
                 &s.factory,
                 options,
@@ -739,6 +743,7 @@ pub(super) async fn on_outgoing_timeout(
 ) -> Result<DriveStep> {
     timeline.record("no answer", "outgoing call timed out");
     live.cancel_leave = true;
+    s.local_video.stop_picker_frames_before_end();
     advance(state, CallSignal::RemoteEnd(EndKind::NoAnswer), control);
     return Ok(DriveStep::Stop);
 
@@ -847,6 +852,7 @@ pub(super) async fn restart_ice(
     {
         Err(_) => {
             timeline.record("ICE restart", "cancelled by hangup");
+            s.local_video.stop_picker_frames_before_end();
             silence_for_hold(
                 true,
                 s.muted,
@@ -870,6 +876,7 @@ pub(super) async fn restart_ice(
             return DriveStep::Stop;
         }
         Ok(Err(_)) if Instant::now() >= deadline => {
+            s.local_video.stop_picker_frames_before_end();
             advance(state, CallSignal::ReconnectTimedOut, control);
             return DriveStep::Stop;
         }

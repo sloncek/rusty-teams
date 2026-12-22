@@ -5,7 +5,7 @@ use super::share_view::{SHARE_MOTION_META_KEY, SHARE_STANDOUT_META_KEY};
 use crate::app_state::{AppEvent, AppState};
 
 #[cfg(any(target_os = "macos", windows))]
-pub struct BeforeShareCapture(pub std::rc::Rc<dyn Fn(&mut App)>);
+pub struct BeforeShareCapture(pub std::rc::Rc<dyn Fn(&mut App) -> bool>);
 
 #[cfg(any(target_os = "macos", windows))]
 impl Global for BeforeShareCapture {}

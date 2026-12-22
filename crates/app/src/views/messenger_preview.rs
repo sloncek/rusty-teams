@@ -3,8 +3,6 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
-#[cfg(windows)]
-use std::time::Duration;
 
 #[cfg(windows)]
 use crate::i18n::tr;
@@ -18,7 +16,16 @@ use webview::EmbedBounds;
 #[cfg(target_os = "macos")]
 use webview::messenger_macos::MessengerView;
 #[cfg(windows)]
-use webview::messenger_windows::{MessengerView, MessengerViewStatus};
+use webview::messenger_windows::{MessengerView, MessengerViewFailure};
+
+#[cfg(windows)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PreviewStatus {
+    Idle,
+    Active,
+    Failed,
+    UnsupportedRuntime,
+}
 
 /// One native view belongs to one Rusty Teams window and one organization.
 #[derive(Clone)]
@@ -26,11 +33,9 @@ pub(super) struct MessengerPreview {
     view: Rc<RefCell<Option<MessengerView>>>,
     profile_dir: PathBuf,
     #[cfg(windows)]
-    open_error_logged: Rc<Cell<bool>>,
+    status: Rc<Cell<PreviewStatus>>,
     #[cfg(windows)]
-    unsupported_runtime: Rc<Cell<bool>>,
-    #[cfg(windows)]
-    status_poll_started: Rc<Cell<bool>>,
+    status_task: Rc<RefCell<Option<Task<()>>>>,
 }
 
 impl MessengerPreview {
@@ -39,11 +44,9 @@ impl MessengerPreview {
             view: Rc::new(RefCell::new(None)),
             profile_dir,
             #[cfg(windows)]
-            open_error_logged: Rc::new(Cell::new(false)),
+            status: Rc::new(Cell::new(PreviewStatus::Idle)),
             #[cfg(windows)]
-            unsupported_runtime: Rc::new(Cell::new(false)),
-            #[cfg(windows)]
-            status_poll_started: Rc::new(Cell::new(false)),
+            status_task: Rc::new(RefCell::new(None)),
         }
     }
 
@@ -53,8 +56,14 @@ impl MessengerPreview {
             view.close();
         }
         #[cfg(windows)]
-        if let Some(view) = self.view.borrow_mut().as_mut() {
-            view.close();
+        {
+            drop(self.status_task.borrow_mut().take());
+            if self.status.get() != PreviewStatus::UnsupportedRuntime {
+                self.status.set(PreviewStatus::Idle);
+            }
+            if let Some(view) = self.view.borrow_mut().as_mut() {
+                view.close();
+            }
         }
     }
 
@@ -64,17 +73,22 @@ impl MessengerPreview {
             view.place(0.0, 0.0, 0.0, 0.0, false);
         }
         #[cfg(windows)]
-        if let Some(view) = self.view.borrow().as_ref() {
-            view.place(
-                EmbedBounds {
-                    x: 0,
-                    y: 0,
-                    width: 0,
-                    height: 0,
-                },
-                false,
-            );
-            view.restore_parent_focus();
+        {
+            if self.status.get() == PreviewStatus::Failed {
+                self.status.set(PreviewStatus::Idle);
+            }
+            if let Some(view) = self.view.borrow().as_ref() {
+                view.restore_parent_focus();
+                view.place(
+                    EmbedBounds {
+                        x: 0,
+                        y: 0,
+                        width: 0,
+                        height: 0,
+                    },
+                    false,
+                );
+            }
         }
     }
 
@@ -86,11 +100,9 @@ impl MessengerPreview {
         let view = self.view.clone();
         let profile_dir = self.profile_dir.clone();
         #[cfg(windows)]
-        let open_error_logged = self.open_error_logged.clone();
+        let status = self.status.clone();
         #[cfg(windows)]
-        let unsupported_runtime = self.unsupported_runtime.clone();
-        #[cfg(windows)]
-        let status_poll_started = self.status_poll_started.clone();
+        let status_task = self.status_task.clone();
         let content = canvas(
             move |bounds, window, cx| {
                 #[cfg(target_os = "macos")]
@@ -123,75 +135,59 @@ impl MessengerPreview {
                     let Some(parent) = crate::notify::platform::native_handle(window) else {
                         return;
                     };
+                    if matches!(
+                        status.get(),
+                        PreviewStatus::Failed | PreviewStatus::UnsupportedRuntime
+                    ) {
+                        return;
+                    }
                     let mut current = view.borrow_mut();
-                    if current.is_none() {
-                        *current = Some(MessengerView::new(profile_dir.clone()));
-                    }
-                    if let Some(current) = current.as_mut() {
-                        let status = current.status();
-                        if status == MessengerViewStatus::UnsupportedRuntime {
-                            unsupported_runtime.set(true);
-                            window.refresh();
-                        }
-                        if !open_error_logged.get() {
-                            match status {
-                                MessengerViewStatus::Failed => {
+                    let current =
+                        current.get_or_insert_with(|| MessengerView::new(profile_dir.clone()));
+                    if status.get() == PreviewStatus::Idle {
+                        let Some(failure) = current.open(parent) else {
+                            log::error!("Could not create the Messenger WebView2 view");
+                            status.set(PreviewStatus::Failed);
+                            return;
+                        };
+                        status.set(PreviewStatus::Active);
+                        let status = status.clone();
+                        let view = Rc::downgrade(&view);
+                        let window_handle = window.window_handle();
+                        *status_task.borrow_mut() = Some(cx.spawn(async move |cx| {
+                            let next = match failure.await {
+                                MessengerViewFailure::Failed => {
+                                    log::error!("Messenger WebView2 closed unexpectedly");
+                                    PreviewStatus::Failed
+                                }
+                                MessengerViewFailure::UnsupportedRuntime => {
                                     log::error!(
-                                        "Messenger WebView2 closed unexpectedly; reopening it"
+                                        "Could not enforce the Messenger WebView2 security policy; update Microsoft Edge WebView2 Runtime and restart Rusty Teams"
                                     );
-                                    open_error_logged.set(true);
+                                    PreviewStatus::UnsupportedRuntime
                                 }
-                                MessengerViewStatus::UnsupportedRuntime => {
-                                    log::error!(
-                                        "Could not enable Messenger download blocking in WebView2; update Microsoft Edge WebView2 Runtime and restart Rusty Teams"
-                                    );
-                                    open_error_logged.set(true);
-                                }
-                                MessengerViewStatus::Open | MessengerViewStatus::Closed => {}
+                            };
+                            let Some(view) = view.upgrade() else {
+                                return;
+                            };
+                            if let Some(current) = view.borrow_mut().as_mut() {
+                                current.close();
                             }
-                        }
-                        if matches!(
-                            status,
-                            MessengerViewStatus::Closed | MessengerViewStatus::Failed
-                        ) {
-                            if current.open(parent) {
-                                open_error_logged.set(false);
-                                if !status_poll_started.replace(true) {
-                                    let unsupported_runtime = unsupported_runtime.clone();
-                                    let window_handle = window.window_handle();
-                                    cx.spawn(async move |cx| {
-                                        for _ in 0..40 {
-                                            cx.background_executor()
-                                                .timer(Duration::from_millis(250))
-                                                .await;
-                                            if unsupported_runtime.get()
-                                                || cx
-                                                    .update_window(window_handle, |_, window, _| {
-                                                        window.refresh()
-                                                    })
-                                                    .is_err()
-                                            {
-                                                break;
-                                            }
-                                        }
-                                    })
-                                    .detach();
-                                }
-                            } else if !open_error_logged.replace(true) {
-                                log::error!("Could not create the Messenger WebView2 view");
-                            }
-                        }
-                        current.place(
-                            EmbedBounds::from_logical(
-                                f32::from(bounds.origin.x),
-                                f32::from(bounds.origin.y),
-                                f32::from(bounds.size.width),
-                                f32::from(bounds.size.height),
-                                window.scale_factor(),
-                            ),
-                            true,
-                        );
+                            status.set(next);
+                            let _ = cx
+                                .update_window(window_handle, |_, window, _| window.refresh());
+                        }));
                     }
+                    current.place(
+                        EmbedBounds::from_logical(
+                            f32::from(bounds.origin.x),
+                            f32::from(bounds.origin.y),
+                            f32::from(bounds.size.width),
+                            f32::from(bounds.size.height),
+                            window.scale_factor(),
+                        ),
+                        true,
+                    );
                 }
             },
             |_, _, _, _| {},
@@ -200,7 +196,7 @@ impl MessengerPreview {
         #[cfg(windows)]
         {
             div().relative().size_full().child(content).when(
-                self.unsupported_runtime.get(),
+                self.status.get() == PreviewStatus::UnsupportedRuntime,
                 |this| {
                     this.child(
                         div()

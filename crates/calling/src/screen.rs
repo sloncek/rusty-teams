@@ -518,7 +518,12 @@ pub(crate) fn start_portal_capture(
     outcome: impl FnOnce(PortalFollowUp) + Send + 'static,
     ended: impl FnOnce(Option<String>) + Send + 'static,
 ) -> Result<Capture> {
+    let startup = cfg!(target_os = "macos").then(|| Arc::new(Mutex::new(())));
+    let startup_barrier = startup.clone();
     Capture::spawn_thread("portal-share", move |stop| {
+        if stop.load(Ordering::SeqCst) {
+            return;
+        }
         libwebrtc::desktop_capturer::ensure_shared_glib_loop();
         let Some(mut capturer) = capturer(kind) else {
             outcome(PortalFollowUp::Notice(PORTAL_UNAVAILABLE_NOTICE));
@@ -545,7 +550,17 @@ pub(crate) fn start_portal_capture(
         let active_end: Arc<Mutex<Option<ActiveShareStop>>> = Arc::default();
         let end_mark = active_end.clone();
         let seen_frame = Arc::new(AtomicBool::new(false));
+        let capture_stopped = stop.clone();
+        let starting = startup_barrier
+            .as_ref()
+            .map(|barrier| barrier.lock().unwrap_or_else(|error| error.into_inner()));
+        if stop.load(Ordering::SeqCst) {
+            return;
+        }
         capturer.start_capture(None, move |result| {
+            if capture_stopped.load(Ordering::SeqCst) {
+                return;
+            }
             if !gate.load(Ordering::SeqCst) {
                 let Some(events) = &frame_events else { return };
                 let Some(event) = picker_event_from_frame(&result) else {
@@ -589,6 +604,7 @@ pub(crate) fn start_portal_capture(
                 }
             }
         });
+        drop(starting);
         if delegated {
             capturer.watch_picker(move |event| {
                 let _ = sender.send(PickerOutcome::Portal(event));
@@ -664,6 +680,7 @@ pub(crate) fn start_portal_capture(
             ended(reason.map(str::to_owned));
         }
     })
+    .map(|capture| capture.with_startup_barrier(startup))
     .map_err(|error| Error::Webrtc(format!("portal thread: {error}")))
 }
 

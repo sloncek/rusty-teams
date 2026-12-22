@@ -492,6 +492,11 @@ impl CallModel {
                 if !matches!(state, CallState::Connected { .. }) {
                     self.silence();
                 }
+                if matches!(state, CallState::Ended { .. }) {
+                    self.preparing_share = false;
+                    self.local_share_source = None;
+                    self.share_sound = false;
+                }
                 self.state = state;
             }
             CallUpdate::Muted(muted) => {
@@ -2243,6 +2248,31 @@ mod tests {
         model.apply(CallUpdate::LocalShare(None));
         assert!(!model.share_sound);
         assert!(model.local_share_source.is_none());
+    }
+
+    #[test]
+    fn picker_suppression_transfers_to_the_active_share_until_capture_stops() {
+        let mut model = connected_model();
+        model.preparing_share = true;
+        assert!(model.share_capture_pending_or_active());
+        model.apply(CallUpdate::LocalShare(Some(ShareSource {
+            id: 0,
+            kind: calling::ShareKind::Window,
+            title: String::new(),
+        })));
+        assert!(model.share_capture_pending_or_active());
+        model.apply(CallUpdate::LocalShare(None));
+        assert!(!model.share_capture_pending_or_active());
+
+        model.preparing_share = true;
+        model.apply(CallUpdate::LocalShare(None)); // The picker was cancelled before it became live.
+        assert!(!model.share_capture_pending_or_active());
+
+        model.preparing_share = true;
+        model.apply(CallUpdate::State(CallState::Ended {
+            reason: EndReason::LocalHangup,
+        }));
+        assert!(!model.share_capture_pending_or_active());
     }
 
     #[test]

@@ -56,14 +56,24 @@ pub(super) async fn promote_escalation(
         s.start_camera_pending = false;
         control.defer(CallCommand::SetCamera(true));
     }
+    if s.share_stop_pending && s.same_peer.is_none() && s.glare_resend.is_none() && s.next.is_none()
+    {
+        s.share_stop_pending = false;
+        if s.layout == Layout::OneToOne
+            && s.negotiator.path() == MediaPath::Direct
+            && !s.local_video.share_live()
+        {
+            commands::offer_share_stop(s, timeline).await;
+        }
+    }
     if share_may_start(
         s.share_pending.is_some(),
         s.next.is_some(),
         s.same_peer.is_some() || s.glare_resend.is_some(),
         possible,
-    ) && let Some(source) = s.share_pending.take()
+    ) && let Some(command) = s.share_pending.take()
     {
-        control.defer(CallCommand::StartShare(source));
+        control.defer(command);
     }
     if camera_may_start(s.portal_pending.is_some(), s.next.is_some(), possible)
         && let Some(kind) = s.portal_pending.take()
@@ -736,6 +746,12 @@ pub(super) async fn on_callback(
                             }
                         }
                         share_carry_failed(s, options, live, control, timeline);
+                        if s.local_video.uses_macos_picker() {
+                            s.portal_pending = None;
+                            if drop_unstarted_portal(&mut s.local_video, control) {
+                                s.share_pending = None;
+                            }
+                        }
                         if s.layout == Layout::OneToOne {
                             s.start_camera_pending = false;
                             drop_local_media(&mut s.local_video, control);
@@ -1142,6 +1158,7 @@ pub(super) async fn on_callback(
                         .bot_left(s.roster.members().iter().map(|member| member.mri.as_str()))
                 {
                     timeline.record("echo bot left", "test call ends like in Teams");
+                    s.local_video.stop_picker_frames_before_end();
                     advance(state, CallSignal::RemoteEnd(EndKind::Normal), control);
                     return Ok(DriveStep::Stop);
                 }
@@ -1230,6 +1247,7 @@ pub(super) async fn on_callback(
                 let end = embedded_end(&body);
                 let kind = end.as_ref().map_or(EndKind::Unavailable, setup_end_kind);
                 report.end = end;
+                s.local_video.stop_picker_frames_before_end();
                 advance(state, CallSignal::RemoteEnd(kind), control);
                 return Ok(DriveStep::Stop);
             }
@@ -1284,6 +1302,7 @@ pub(super) async fn on_callback(
                 timeline.record("transfer", "completed");
                 control.send(CallUpdate::TransferResult { succeeded: true });
                 control.send(CallUpdate::Notice(CALL_TRANSFERRED_NOTICE.into()));
+                s.local_video.stop_picker_frames_before_end();
                 advance(state, CallSignal::LocalLeave, control);
                 return Ok(DriveStep::Stop);
             }
@@ -1340,6 +1359,7 @@ pub(super) async fn on_callback(
             let end = embedded_end(&body);
             let kind = end.as_ref().map_or(EndKind::Unavailable, setup_end_kind);
             report.end = end;
+            s.local_video.stop_picker_frames_before_end();
             advance(state, CallSignal::RemoteEnd(kind), control);
             return Ok(DriveStep::Stop);
         }
@@ -1398,6 +1418,12 @@ pub(super) async fn on_callback(
                     }
                 }
                 share_carry_failed(s, options, live, control, timeline);
+                if s.local_video.uses_macos_picker() {
+                    s.portal_pending = None;
+                    if drop_unstarted_portal(&mut s.local_video, control) {
+                        s.share_pending = None;
+                    }
+                }
                 if s.layout == Layout::OneToOne {
                     s.start_camera_pending = false;
                     drop_local_media(&mut s.local_video, control);
@@ -1496,7 +1522,12 @@ pub(super) async fn on_callback(
                     timeline.record("ICE restart", "replacement retarget rejected");
                     return Ok(DriveStep::Next);
                 }
-                if s.share_pending.take().is_some() && s.local_video.drop_unstarted_portal() {
+                if s.local_video.uses_macos_picker() {
+                    s.portal_pending = None;
+                }
+                if (s.share_pending.take().is_some() || s.local_video.uses_macos_picker())
+                    && drop_unstarted_portal(&mut s.local_video, control)
+                {
                     sync_software_audio(
                         &s.factory,
                         options,
@@ -1535,6 +1566,7 @@ pub(super) async fn on_callback(
         Ok(CallEvent::End(end)) => {
             let kind = end.kind();
             report.end = Some(end);
+            s.local_video.stop_picker_frames_before_end();
             advance(state, CallSignal::RemoteEnd(kind), control);
             return Ok(DriveStep::Stop);
         }
@@ -1628,6 +1660,7 @@ pub(super) async fn on_echo_add(
         timeline.record("echo bot add failed", error.to_string());
         control.send(CallUpdate::Notice(ECHO_TEST_FAILED_NOTICE.into()));
         live.cancel_leave = true;
+        s.local_video.stop_picker_frames_before_end();
         advance(state, CallSignal::RemoteEnd(EndKind::Unavailable), control);
         return Ok(DriveStep::Stop);
     }
@@ -1689,6 +1722,9 @@ pub(super) async fn on_peer_event(
                     }
                 }
                 PeerConnectionState::Failed => {
+                    if state.started_at().is_none() {
+                        s.local_video.stop_picker_frames_before_end();
+                    }
                     return Ok(on_peer_failed(
                         &mut s.restart_requested,
                         s.restart_attempted,
@@ -1967,7 +2003,12 @@ pub(super) async fn on_next_peer(
                     timeline.record("ICE restart", "replacement connection failed");
                     return Ok(DriveStep::Next);
                 }
-                if s.share_pending.take().is_some() && s.local_video.drop_unstarted_portal() {
+                if s.local_video.uses_macos_picker() {
+                    s.portal_pending = None;
+                }
+                if (s.share_pending.take().is_some() || s.local_video.uses_macos_picker())
+                    && drop_unstarted_portal(&mut s.local_video, control)
+                {
                     sync_software_audio(
                         &s.factory,
                         options,

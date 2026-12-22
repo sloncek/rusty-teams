@@ -262,7 +262,6 @@ fn main() {
     #[cfg(target_os = "linux")]
     app_base::linux_gpu::leave_sleeping_chips_alone();
     let account = store::account::process().clone();
-    let mut sign_out_notice = None;
     if !arguments.demo && arguments.database.is_none() {
         let relaunch_value = std::env::var(updater::RELAUNCH_ENV).ok();
         if let Some(value) = &relaunch_value {
@@ -281,19 +280,33 @@ fn main() {
                     .map(|link| RemoteCommand::OpenLink(link).encode())
             })
             .unwrap_or_default();
-        if single_instance::claim(
+        match single_instance::claim(
             &store::account::process().scoped(SINGLE_INSTANCE_NAME),
             relaunched,
             &command,
-        ) == single_instance::Claim::Forwarded
-        {
-            return;
+        ) {
+            single_instance::Claim::Primary => {}
+            single_instance::Claim::Forwarded => return,
+            single_instance::Claim::TimedOut => {
+                log::error!("restart could not claim the account; close the previous instance");
+                return;
+            }
         }
-        sign_out_notice = sign_out::finish_pending(&account);
     } else if let Some(link) = &arguments.open_link {
         // Demo and test databases skip the single-instance claim, which would queue the link.
         single_instance::queue_command(&RemoteCommand::OpenLink(link.clone()).encode());
     }
+    let sign_out_notice = if arguments.demo {
+        None
+    } else {
+        match sign_out::finish_pending(&account, arguments.database.is_none()) {
+            Ok(notice) => notice,
+            Err(key) => {
+                sign_out::show_startup_blocked(key);
+                return;
+            }
+        }
+    };
     if !arguments.demo {
         views::image_viewer::remove_opened_pictures(&account, arguments.database.as_deref());
     }

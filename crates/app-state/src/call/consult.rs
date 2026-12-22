@@ -122,6 +122,8 @@ impl AppState {
             return;
         };
         match update {
+            // A parked call cannot get permission to start new capture.
+            CallUpdate::PreparingShare(_) => return,
             CallUpdate::Notice(text) => {
                 self.raise_notice(super::actions::localize_call_notice(&text), None, cx);
                 return;

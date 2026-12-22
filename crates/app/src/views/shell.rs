@@ -6,6 +6,8 @@ mod team_keys;
 use crate::i18n::{tr, tr_with};
 use std::sync::Arc;
 
+#[cfg(windows)]
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::{elevation, h_flex, v_flex};
 use gpui_kit::*;
 
@@ -1730,6 +1732,9 @@ impl Render for AppShell {
             let sharing_screen = crate::loaded_orgs::messenger_share_blocked(cx);
             let should_show =
                 messenger_open && profile_dir.is_some() && !sharing_screen && open_dialogs == 0;
+            #[cfg(windows)]
+            let should_show =
+                should_show && !window.has_active_dialog(cx) && !window.has_active_sheet(cx);
             if self
                 .messenger_preview
                 .as_ref()

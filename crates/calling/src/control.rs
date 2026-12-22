@@ -48,7 +48,10 @@ pub enum CallCommand {
         source: ShareSource,
         generation: u64,
     },
-    AbandonPortalShare,
+    PortalShareEnded {
+        generation: u64,
+        notice: Option<String>,
+    },
     StopShare,
     SetShareSound(bool),
     SetShareMotion(bool),
@@ -305,13 +308,48 @@ impl CallControl {
         if !self.require_share_preparation.load(Ordering::Acquire) {
             return Ok(());
         }
+        if self.share_cancel_waits() {
+            return Err(Error::Cancelled);
+        }
         let (reply, ready) = oneshot::channel();
         let request = SharePreparation(Arc::new(Mutex::new(Some(reply))));
         self.send(CallUpdate::PreparingShare(request));
-        match tokio::time::timeout(Duration::from_secs(1), ready).await {
-            Ok(Ok(())) => Ok(()),
-            _ => Err(Error::Callback("privacy preparation did not finish".into())),
+        let cancelled = async {
+            while let Some(command) = self.commands.recv().await {
+                let cancels_share = Self::cancels_share(&command);
+                self.seen.push(command);
+                if cancels_share {
+                    break;
+                }
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = cancelled => Err(Error::Cancelled),
+            result = tokio::time::timeout(Duration::from_secs(1), ready) => match result {
+                Ok(Ok(())) => Ok(()),
+                _ => Err(Error::Callback("privacy preparation did not finish".into())),
+            },
         }
+    }
+
+    fn cancels_share(command: &CallCommand) -> bool {
+        matches!(
+            command,
+            CallCommand::StopShare
+                | CallCommand::Hold(true)
+                | CallCommand::HoldForSwitch
+                | CallCommand::Hangup
+                | CallCommand::EndMeeting
+        )
+    }
+
+    pub(crate) fn share_cancel_waits(&mut self) -> bool {
+        self.take_waiting();
+        self.deferred
+            .iter()
+            .chain(&self.seen)
+            .any(Self::cancels_share)
     }
 
     /// Bind this outgoing call before it is queued, without changing the

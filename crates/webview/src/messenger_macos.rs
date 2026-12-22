@@ -2,7 +2,7 @@
 //! The Teams sign-in WebKit host and its script/cookie bridge are never used here.
 use std::ffi::{CString, c_void};
 use std::io::{self, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use uuid::Uuid;
@@ -25,18 +25,19 @@ unsafe extern "C" {
 fn profile_id(directory: &Path) -> Option<Uuid> {
     std::fs::create_dir_all(directory).ok()?;
     let path = directory.join(PROFILE_MARKER);
-    match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&path)
-    {
-        Ok(mut file) => {
-            let id = Uuid::new_v4();
-            file.write_all(id.to_string().as_bytes()).ok()?;
-            Some(id)
+    match read_profile_id(&path) {
+        Ok(id) => return Some(id),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(_) => return None,
+    }
+    let id = Uuid::new_v4();
+    let mut temporary = tempfile::NamedTempFile::new_in(directory).ok()?;
+    temporary.write_all(id.to_string().as_bytes()).ok()?;
+    match temporary.persist_noclobber(&path) {
+        Ok(_) => Some(id),
+        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+            read_profile_id(&path).ok()
         }
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => read_profile_id(&path).ok(),
         Err(_) => None,
     }
 }
@@ -75,20 +76,27 @@ pub fn remove_profiles(root: &Path) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
     }
+    let mut failed = None;
     for org in uuid_subdirs(root)? {
         for user in uuid_subdirs(&org)? {
             let marker = user.join(PROFILE_MARKER);
             match read_profile_id(&marker) {
                 Ok(id) => {
-                    crate::webkit::remove_data_store(id).map_err(io::Error::other)?;
-                    std::fs::remove_file(marker)?;
+                    if let Err(error) = crate::webkit::remove_data_store(id)
+                        .map_err(io::Error::other)
+                        .and_then(|_| std::fs::remove_file(marker))
+                    {
+                        failed.get_or_insert(error);
+                    }
                 }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
+                Err(error) => {
+                    failed.get_or_insert(error);
+                }
             }
         }
     }
-    Ok(())
+    failed.map_or(Ok(()), Err)
 }
 
 pub struct MessengerView {
@@ -124,5 +132,32 @@ impl MessengerView {
 impl Drop for MessengerView {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn simultaneous_openers_share_one_complete_profile_marker() {
+        let directory = tempfile::tempdir().unwrap();
+        let start = std::sync::Barrier::new(4);
+        let ids = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        profile_id(directory.path()).unwrap()
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .map(|worker| worker.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        let saved = read_profile_id(&directory.path().join(PROFILE_MARKER)).unwrap();
+        assert!(ids.into_iter().all(|id| id == saved));
     }
 }

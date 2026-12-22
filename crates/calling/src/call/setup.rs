@@ -111,7 +111,8 @@ pub(super) struct DriveState {
     pub(super) same_peer_grace_until: Option<Instant>,
     pub(super) meeting_chat: Option<String>,
     pub(super) start_camera_pending: bool,
-    pub(super) share_pending: Option<ShareSource>,
+    pub(super) share_pending: Option<CallCommand>,
+    pub(super) share_stop_pending: bool,
     pub(super) portal_pending: Option<ShareKind>,
     pub(super) glare_resend: Option<GlareResend>,
     pub(super) share_carry: ShareCarry,
@@ -889,7 +890,7 @@ pub(super) async fn prepare(
     // A failed setup preview leaves the button off, so the video call queues nothing.
     let mut start_camera_pending =
         queued_camera_holds(start_camera, local_video.camera_previewing());
-    let mut share_pending: Option<ShareSource> = None;
+    let mut share_pending: Option<CallCommand> = None;
     let mut portal_pending: Option<ShareKind> = None;
     let mut glare_resend: Option<GlareResend> = None;
     let mut deferred_changes: Vec<Change> = Vec::new();
@@ -999,6 +1000,7 @@ pub(super) async fn prepare(
         meeting_chat,
         start_camera_pending,
         share_pending,
+        share_stop_pending: false,
         portal_pending,
         glare_resend,
         share_carry: ShareCarry::Idle,

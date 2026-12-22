@@ -590,13 +590,13 @@ impl SidebarView {
         match tab {
             SidebarTab::Agents => crate::agents::agents_enabled(cx),
             SidebarTab::Calendar => state.calendar_available(),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             SidebarTab::Messenger => {
-                option_env!("RUSTY_TEAMS_MESSENGER_PREVIEW").is_some()
-                    || std::env::var_os("RUSTY_TEAMS_MESSENGER_PREVIEW").is_some()
+                state.mode.context == app_base::account_context::TeamsContext::Work
+                    && (cfg!(windows)
+                        || option_env!("RUSTY_TEAMS_MESSENGER_PREVIEW").is_some()
+                        || std::env::var_os("RUSTY_TEAMS_MESSENGER_PREVIEW").is_some())
             }
-            #[cfg(windows)]
-            SidebarTab::Messenger => true,
             SidebarTab::Channels => state.mode.capabilities().teams_and_channels,
             SidebarTab::Calls => state.mode.capabilities().calls(),
             SidebarTab::Activity | SidebarTab::Chats => true,

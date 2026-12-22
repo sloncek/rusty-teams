@@ -37,6 +37,7 @@ const RETRY_TIMEOUT: Duration = Duration::from_secs(15);
 pub enum Claim {
     Primary,
     Forwarded,
+    TimedOut,
 }
 
 pub fn take_activation() -> bool {
@@ -127,7 +128,7 @@ pub fn claim(name: &str, wait_for_previous: bool, command: &str) -> Claim {
             return Claim::Forwarded;
         }
         if started.elapsed() >= RETRY_TIMEOUT {
-            return Claim::Primary;
+            return Claim::TimedOut;
         }
         std::thread::sleep(RETRY_INTERVAL);
     }

@@ -44,4 +44,19 @@ mod tests {
         assert!(EmbedNavigationPolicy::Microsoft.allows("https://teams.microsoft.com/"));
         assert!(!EmbedNavigationPolicy::Microsoft.allows("https://www.messenger.com/"));
     }
+
+    #[test]
+    fn messenger_documents_require_plain_https_on_allowlisted_hosts() {
+        let policy = EmbedNavigationPolicy::Messenger;
+        assert!(policy.allows("https://accountscenter.facebook.com/"));
+        for url in [
+            "http://www.messenger.com/",
+            "https://www.messenger.com:8443/",
+            "https://user@www.facebook.com/",
+            "https://example.org/",
+            "about:blank",
+        ] {
+            assert!(!policy.allows(url), "{url}");
+        }
+    }
 }

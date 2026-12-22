@@ -758,13 +758,13 @@ impl AppState {
             #[cfg(any(target_os = "macos", windows))]
             CallUpdate::PreparingShare(ref request) => {
                 call.model.preparing_share = true;
-                if let Some(prepare) = cx
+                let suppressed = cx
                     .try_global::<super::share_actions::BeforeShareCapture>()
                     .map(|prepare| prepare.0.clone())
-                {
-                    prepare(cx);
+                    .is_some_and(|prepare| prepare(cx));
+                if suppressed {
+                    request.ready();
                 }
-                request.ready();
                 cx.emit(AppEvent::Call);
                 cx.notify();
                 return;

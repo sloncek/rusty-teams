@@ -3,7 +3,8 @@
     allow(dead_code)
 )]
 
-use std::io;
+use std::fs::{self, File, Metadata, OpenOptions};
+use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -21,6 +22,7 @@ const EXE_NAME: &str = "teams";
 const OLD_EXE_NAME: &str = "teams.old";
 const PDB_NAME: &str = "teams.pdb";
 const VERSION_FILE_NAME: &str = "version.txt";
+const LOCK_FILE_NAME: &str = "update.lock";
 pub const RELAUNCH_ENV: &str = "RUSTY_TEAMS_RELAUNCH";
 const CLEANUP_ATTEMPTS: u32 = 30;
 const CLEANUP_INTERVAL: Duration = Duration::from_secs(1);
@@ -76,6 +78,105 @@ impl UpdatePaths {
             update_pdb: update_directory.join(PDB_NAME),
         }
     }
+
+    pub(crate) fn update_directory(&self) -> Result<&Path, String> {
+        self.update_exe
+            .parent()
+            .ok_or_else(|| "no update directory".to_owned())
+    }
+
+    fn open_lock(&self) -> io::Result<File> {
+        let directory = self.update_directory().map_err(io::Error::other)?;
+        let metadata = fs::symlink_metadata(directory)?;
+        if !metadata.is_dir() || is_link(&metadata) {
+            return Err(io::Error::other(
+                "update directory is not a regular directory",
+            ));
+        }
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            use windows::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+            options.share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE).0);
+        }
+        // Keep this file in place: removing it could let two processes lock different files.
+        open_regular_file(options, &directory.join(LOCK_FILE_NAME))
+    }
+
+    pub(crate) fn lock_update(&self) -> Result<File, String> {
+        let file = self
+            .open_lock()
+            .map_err(|error| format!("open update lock: {error}"))?;
+        file.lock()
+            .map_err(|error| format!("lock update: {error}"))?;
+        Ok(file)
+    }
+}
+
+fn is_link(metadata: &Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.file_type().is_symlink()
+    }
+}
+
+fn open_regular_file(mut options: OpenOptions, path: &Path) -> io::Result<File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        use windows::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0);
+    }
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || is_link(&metadata) {
+        return Err(io::Error::other("not a regular update file"));
+    }
+    Ok(file)
+}
+
+pub(crate) fn read_staged_file(path: &Path) -> io::Result<Vec<u8>> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    let mut contents = Vec::new();
+    open_regular_file(options, path)?.read_to_end(&mut contents)?;
+    Ok(contents)
+}
+
+pub(crate) fn staged_tag(paths: &UpdatePaths) -> Result<String, String> {
+    let contents = read_staged_file(&paths.version_file)
+        .map_err(|error| format!("read staged update version: {error}"))?;
+    let tag = String::from_utf8(contents)
+        .map_err(|error| format!("read staged update version: {error}"))?;
+    Ok(tag.trim().to_owned())
+}
+
+pub(crate) fn write_executable(file: &mut File, bytes: &[u8]) -> io::Result<()> {
+    file.write_all(bytes)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        file.set_permissions(fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,22 +208,25 @@ impl FileSystem for RealFileSystem {
     }
 }
 
-pub fn swap_plan(paths: &UpdatePaths) -> Vec<FileOperation> {
+fn swap_plan(
+    paths: &UpdatePaths,
+    verified_exe: &Path,
+    claimed_version: &Path,
+) -> Vec<FileOperation> {
     vec![
+        FileOperation::Rename {
+            from: paths.version_file.clone(),
+            to: claimed_version.to_owned(),
+        },
         FileOperation::RemoveIfExists(paths.old_exe.clone()),
         FileOperation::Rename {
             from: paths.exe.clone(),
             to: paths.old_exe.clone(),
         },
         FileOperation::Rename {
-            from: paths.update_exe.clone(),
+            from: verified_exe.to_owned(),
             to: paths.exe.clone(),
         },
-        FileOperation::ReplaceIfPresent {
-            from: paths.update_pdb.clone(),
-            to: paths.pdb.clone(),
-        },
-        FileOperation::RemoveIfExists(paths.version_file.clone()),
     ]
 }
 
@@ -179,46 +283,116 @@ pub fn updates_disabled() -> bool {
 }
 
 pub fn ready_version(paths: &UpdatePaths) -> Option<String> {
-    verified_update(paths).ok()
+    let running = update_running_tag().ok()?;
+    let lock = paths.open_lock().ok()?;
+    // The UI poll can wait for its next tick instead of blocking on a staging process.
+    lock.try_lock().ok()?;
+    let tag = installable_tag(paths, running).ok()?;
+    crate::release_signature::verify_file(&paths.update_exe, &tag).ok()?;
+    Some(tag)
 }
 
-fn verified_update(paths: &UpdatePaths) -> Result<String, String> {
+fn update_running_tag() -> Result<&'static str, String> {
     if updates_disabled() {
         return Err("updates are disabled".to_owned());
     }
-    let running = crate::version::release_tag()
-        .ok_or_else(|| "this build has no release tag; install the release manually".to_owned())?;
-    let published = std::fs::read_to_string(&paths.version_file)
-        .map_err(|error| format!("read staged update version: {error}"))?;
-    let tag = published.trim();
-    if !crate::release_feed::can_install_tag(tag, running) {
+    crate::version::release_tag()
+        .ok_or_else(|| "this build has no release tag; install the release manually".to_owned())
+}
+
+fn installable_tag(paths: &UpdatePaths, running: &str) -> Result<String, String> {
+    let tag = staged_tag(paths)?;
+    if !crate::release_feed::can_install_tag(&tag, running) {
         return Err("staged update is not a newer release on this channel".to_owned());
     }
-    crate::release_signature::verify_file(&paths.update_exe, tag)?;
-    Ok(tag.to_owned())
+    Ok(tag)
 }
 
 pub fn current_paths() -> Option<UpdatePaths> {
-    std::env::current_exe()
-        .ok()
-        .map(|exe| UpdatePaths::beside(&exe))
+    let paths = UpdatePaths::beside(&std::env::current_exe().ok()?);
+    // On Linux the path of a still-running account can follow the old image after a swap.
+    (paths.exe != paths.old_exe).then_some(paths)
 }
 
 pub fn install_and_relaunch(paths: &UpdatePaths, open_link: Option<&str>) -> Result<(), String> {
-    verified_update(paths)?;
-    let files = RealFileSystem;
-    let completed = apply_plan(&files, &swap_plan(paths))?;
-    match Command::new(&paths.exe)
-        .args(crate::start_flags::restart_arguments_with_link(open_link))
-        .env(RELAUNCH_ENV, std::process::id().to_string())
-        .spawn()
+    install_verified(
+        paths,
+        update_running_tag()?,
+        |file, tag| {
+            #[cfg(target_os = "linux")]
+            if !is_running_image(&paths.exe).map_err(|error| error.to_string())? {
+                return Err("another account has already replaced this running version".to_owned());
+            }
+            crate::release_signature::verified_bytes(file, tag)
+        },
+        |exe| {
+            Command::new(exe)
+                .args(crate::start_flags::restart_arguments_with_link(open_link))
+                .env(RELAUNCH_ENV, std::process::id().to_string())
+                .spawn()
+                .map(drop)
+        },
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn is_running_image(exe: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let running = fs::metadata("/proc/self/exe")?;
+    let installed = fs::symlink_metadata(exe)?;
+    Ok((running.dev(), running.ino()) == (installed.dev(), installed.ino()))
+}
+
+fn install_verified(
+    paths: &UpdatePaths,
+    running: &str,
+    verify: impl FnOnce(&Path, &str) -> Result<Vec<u8>, String>,
+    launch: impl FnOnce(&Path) -> io::Result<()>,
+) -> Result<(), String> {
+    let _lock = paths.lock_update()?;
+    let tag = installable_tag(paths, running)?;
+    let bytes = verify(&paths.update_exe, &tag)?;
+    let directory = paths.update_directory()?;
+    let mut temp = tempfile::Builder::new();
+    temp.prefix(".install-");
+    #[cfg(unix)]
     {
-        Ok(_) => Ok(()),
-        Err(error) => {
-            roll_back(&files, &completed);
-            Err(format!("Start: {error}"))
-        }
+        use std::os::unix::fs::PermissionsExt as _;
+        temp.permissions(fs::Permissions::from_mode(0o700));
     }
+    let work = temp
+        .tempdir_in(directory)
+        .map_err(|error| error.to_string())?;
+    let verified_exe = work.path().join(EXE_NAME);
+    let claimed_version = work.path().join(VERSION_FILE_NAME);
+    // Promote the authenticated bytes, never reopen the shared staging path to promote it.
+    let mut executable = File::create_new(&verified_exe).map_err(|error| error.to_string())?;
+    write_executable(&mut executable, &bytes).map_err(|error| error.to_string())?;
+    drop(executable); // Windows must be able to start the image after the rename.
+    drop(bytes);
+
+    let files = RealFileSystem;
+    let completed = apply_plan(&files, &swap_plan(paths, &verified_exe, &claimed_version))?;
+    if let Err(error) = launch(&paths.exe) {
+        roll_back(&files, &completed);
+        return Err(format!("Start: {error}"));
+    }
+    let _ = apply_operation(
+        &files,
+        &FileOperation::ReplaceIfPresent {
+            from: paths.update_pdb.clone(),
+            to: paths.pdb.clone(),
+        },
+    );
+    for path in [
+        paths.update_exe.clone(),
+        crate::release_signature::signature_path(&paths.update_exe),
+        crate::release_signature::tag_signature_path(&paths.update_exe),
+    ] {
+        let _ = fs::remove_file(path);
+    }
+    Ok(())
 }
 
 pub fn previous_process_id(relaunch_value: &str) -> Option<u32> {
@@ -304,7 +478,9 @@ pub fn self_update_allowed() -> bool {
 
 /// Reading the new exe once lets the virus scanner finish before the restart, which otherwise blocks process start for seconds.
 pub fn prescan(update_exe: &Path) {
-    if let Ok(mut file) = std::fs::File::open(update_exe) {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    if let Ok(mut file) = open_regular_file(options, update_exe) {
         let _ = io::copy(&mut file, &mut io::sink());
     }
 }
@@ -318,7 +494,10 @@ pub fn clean_up_old_binary() {
     }
     std::thread::spawn(move || {
         for _ in 0..CLEANUP_ATTEMPTS {
-            if std::fs::remove_file(&paths.old_exe).is_ok() || !paths.old_exe.exists() {
+            if let Ok(lock) = paths.open_lock()
+                && lock.try_lock().is_ok()
+                && (fs::remove_file(&paths.old_exe).is_ok() || !paths.old_exe.exists())
+            {
                 return;
             }
             std::thread::sleep(CLEANUP_INTERVAL);
@@ -377,19 +556,28 @@ mod tests {
     fn plan_lists_the_operations_in_order() {
         let paths = UpdatePaths::beside(&Path::new("/app").join(EXE_NAME));
         assert_eq!(paths.update_exe, Path::new("/app/update").join(EXE_NAME));
-        let plan = swap_plan(&paths);
-        assert_eq!(plan.len(), 5);
+        let claimed = Path::new("/app/update/claimed-version");
+        let verified = Path::new("/app/update/verified-exe");
+        let plan = swap_plan(&paths, verified, claimed);
+        assert_eq!(plan.len(), 4);
         assert_eq!(
-            plan[1],
+            plan[0],
+            FileOperation::Rename {
+                from: paths.version_file.clone(),
+                to: claimed.to_owned()
+            }
+        );
+        assert_eq!(
+            plan[2],
             FileOperation::Rename {
                 from: paths.exe.clone(),
                 to: paths.old_exe.clone()
             }
         );
         assert_eq!(
-            plan[2],
+            plan[3],
             FileOperation::Rename {
-                from: paths.update_exe.clone(),
+                from: verified.to_owned(),
                 to: paths.exe.clone()
             }
         );
@@ -400,8 +588,31 @@ mod tests {
         fs::create_dir_all(paths.update_exe.parent().unwrap()).unwrap();
         fs::write(&paths.exe, "old").unwrap();
         fs::write(&paths.update_exe, "new").unwrap();
-        fs::write(&paths.version_file, "b-2").unwrap();
+        fs::write(&paths.version_file, "v1.2.1").unwrap();
         paths
+    }
+
+    fn install_without_spawn(
+        paths: &UpdatePaths,
+        launch: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> Result<(), String> {
+        install_verified(
+            paths,
+            "v1.2.0",
+            |file, tag| {
+                assert_eq!(tag, "v1.2.1");
+                assert_update_locked(paths);
+                fs::read(file).map_err(|error| error.to_string())
+            },
+            launch,
+        )
+    }
+
+    fn assert_update_locked(paths: &UpdatePaths) {
+        assert!(matches!(
+            paths.open_lock().unwrap().try_lock(),
+            Err(fs::TryLockError::WouldBlock)
+        ));
     }
 
     #[cfg(unix)]
@@ -426,7 +637,13 @@ mod tests {
     fn swap_replaces_the_exe_and_keeps_the_old_one() {
         let directory = tempfile::tempdir().unwrap();
         let paths = install(directory.path());
-        apply_plan(&RealFileSystem, &swap_plan(&paths)).unwrap();
+        install_without_spawn(&paths, |exe| {
+            assert_update_locked(&paths);
+            assert_eq!(fs::read(exe)?, b"new");
+            assert_eq!(fs::read(&paths.update_exe)?, b"new");
+            Ok(())
+        })
+        .unwrap();
         assert_eq!(fs::read_to_string(&paths.exe).unwrap(), "new");
         assert_eq!(fs::read_to_string(&paths.old_exe).unwrap(), "old");
         assert!(!paths.update_exe.exists());
@@ -437,12 +654,12 @@ mod tests {
     fn swap_moves_the_symbols_along_and_works_without_them() {
         let directory = tempfile::tempdir().unwrap();
         let paths = install(directory.path());
-        apply_plan(&RealFileSystem, &swap_plan(&paths)).unwrap();
+        install_without_spawn(&paths, |_| Ok(())).unwrap();
         assert!(!paths.pdb.exists());
         let paths = install(directory.path());
         fs::write(&paths.pdb, "old symbols").unwrap();
         fs::write(&paths.update_pdb, "new symbols").unwrap();
-        apply_plan(&RealFileSystem, &swap_plan(&paths)).unwrap();
+        install_without_spawn(&paths, |_| Ok(())).unwrap();
         assert_eq!(fs::read_to_string(&paths.pdb).unwrap(), "new symbols");
         assert!(!paths.update_pdb.exists());
     }
@@ -452,7 +669,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let paths = install(directory.path());
         fs::write(&paths.old_exe, "stale").unwrap();
-        apply_plan(&RealFileSystem, &swap_plan(&paths)).unwrap();
+        install_without_spawn(&paths, |_| Ok(())).unwrap();
         assert_eq!(fs::read_to_string(&paths.old_exe).unwrap(), "old");
     }
 
@@ -484,12 +701,30 @@ mod tests {
         let files = FailingRename {
             fail_on: paths.update_exe.clone(),
         };
-        let error = apply_plan(&files, &swap_plan(&paths)).unwrap_err();
+        let claimed = directory.path().join("claimed-version");
+        let error =
+            apply_plan(&files, &swap_plan(&paths, &paths.update_exe, &claimed)).unwrap_err();
         assert!(error.contains("locked"));
         assert_eq!(fs::read_to_string(&paths.exe).unwrap(), "old");
         assert!(!paths.old_exe.exists());
         assert_eq!(fs::read_to_string(&paths.update_exe).unwrap(), "new");
         assert!(paths.version_file.exists());
+    }
+
+    #[test]
+    fn failed_relaunch_restores_the_installed_image_and_staged_version() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = install(directory.path());
+        fs::write(&paths.pdb, "old symbols").unwrap();
+        fs::write(&paths.update_pdb, "new symbols").unwrap();
+        let error =
+            install_without_spawn(&paths, |_| Err(io::Error::other("start failed"))).unwrap_err();
+        assert!(error.contains("start failed"));
+        assert_eq!(fs::read(&paths.exe).unwrap(), b"old");
+        assert_eq!(fs::read(&paths.update_exe).unwrap(), b"new");
+        assert_eq!(fs::read(&paths.pdb).unwrap(), b"old symbols");
+        assert_eq!(staged_tag(&paths).unwrap(), "v1.2.1");
+        install_without_spawn(&paths, |_| Ok(())).unwrap();
     }
 
     #[test]

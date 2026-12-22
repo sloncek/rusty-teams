@@ -5,19 +5,45 @@ use tokio::sync::Mutex;
 use super::setup::{DriveState, DriveStep};
 use super::*;
 
+async fn start_after_share_preparation(
+    prepare: bool,
+    control: &mut CallControl,
+    start_capture: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    if prepare {
+        control.prepare_share().await?;
+    }
+    start_capture()
+}
+
 async fn start_prepared_share(
     video: &mut LocalVideo,
     source: &ShareSource,
     control: &mut CallControl,
 ) -> Result<()> {
-    let result = match control.prepare_share().await {
-        Ok(()) => video.start_share(source),
-        Err(error) => Err(error),
-    };
-    if result.is_err() {
-        control.send(CallUpdate::SharePreparationFailed);
+    // ScreenCaptureKit has already begun capturing when the picker accepts a
+    // source. Keep its original preparation in effect while it waits for a line.
+    let prepared_picker = video.uses_macos_picker() && video.pick_waiting_for_line();
+    if prepared_picker && control.share_cancel_waits() {
+        return Err(Error::Cancelled);
     }
-    result
+    start_after_share_preparation(!prepared_picker, control, || video.start_share(source)).await
+}
+
+fn report_share_start_failure(video: &LocalVideo, control: &CallControl, error: Error) {
+    if !video.portal_awaiting_start() {
+        if video.sharing() {
+            control.send(CallUpdate::SharePreparationFailed);
+        } else {
+            clear_share(control);
+        }
+    }
+    if !matches!(error, Error::Cancelled) {
+        control.send(CallUpdate::Notice(notice_with_detail(
+            SHARING_START_NOTICE,
+            error,
+        )));
+    }
 }
 
 pub(super) fn tell_mixer_share(s: &mut DriveState, timeline: &Timeline) {
@@ -208,6 +234,7 @@ async fn offer_hold(
 }
 
 pub(super) async fn offer_share_stop(s: &mut DriveState, timeline: &Timeline) {
+    s.share_stop_pending = false;
     match offer_same_peer(
         &s.current,
         s.local_video.share_mid(),
@@ -696,88 +723,53 @@ pub(super) async fn on_command(
                 } else {
                     control.send(CallUpdate::Notice(NOT_CONNECTED_FOR_VIDEO.into()));
                 }
-            } else if let Err(error) = s.local_video.open_portal(kind, control.command_sender()) {
-                control.send(CallUpdate::Notice(notice_with_detail(
-                    SHARING_START_NOTICE,
-                    error,
-                )));
-            }
-        }
-        Some(CallCommand::FinishPortalShare { source, generation }) => {
-            if s.local_video.accept_portal(generation) {
-                control.defer(CallCommand::StartShare(source));
-            }
-        }
-        Some(CallCommand::AbandonPortalShare) => {
-            if s.local_video.portal_is_open() {
-                s.local_video.stop_share();
-                sync_software_audio(
-                    &s.factory,
-                    options,
-                    &s.input,
-                    s.muted || s.local_hold,
-                    s.remote_audio.clone(),
-                    &s.current.peer,
-                    &s.track,
-                    software_wanted(
-                        s.mic_settings,
-                        s.share_sound_wanted,
-                        &s.local_video,
-                        live.audio.as_ref(),
-                    ),
-                    false,
-                    &mut s.software_audio,
+            } else {
+                let commands = control.command_sender();
+                if let Err(error) = start_after_share_preparation(
+                    s.local_video.uses_macos_picker(),
                     control,
-                    timeline,
-                );
+                    || s.local_video.open_portal(kind, commands),
+                )
+                .await
+                {
+                    report_share_start_failure(&s.local_video, control, error);
+                }
             }
         }
-        Some(CallCommand::StartShare(source)) => {
+        Some(CallCommand::StartShare(source)) if s.local_video.uses_macos_picker() => {
+            // Even callers which supply a source use the system picker on macOS.
+            control.defer(CallCommand::StartPortalShare(source.kind));
+        }
+        Some(command @ (CallCommand::StartShare(_) | CallCommand::FinishPortalShare { .. })) => {
+            let source = match &command {
+                CallCommand::StartShare(source) => source,
+                CallCommand::FinishPortalShare { source, generation }
+                    if s.local_video.accept_portal(*generation) =>
+                {
+                    source
+                }
+                // A stopped pick must not be retried as a fresh capture.
+                _ => return Ok(DriveStep::Stay),
+            };
             let direct = s.layout == Layout::OneToOne && s.negotiator.path() == MediaPath::Direct;
             if !s.remote_set {
                 control.send(CallUpdate::Notice(NOT_CONNECTED_FOR_VIDEO.into()));
             } else if s.local_hold {
-                // A pick that never reached the line must not keep
-                // capturing through the hold.
-                if s.local_video.drop_unstarted_portal() {
-                    s.share_pending = None;
-                    sync_software_audio(
-                        &s.factory,
-                        options,
-                        &s.input,
-                        s.muted || s.local_hold,
-                        s.remote_audio.clone(),
-                        &s.current.peer,
-                        &s.track,
-                        software_wanted(
-                            s.mic_settings,
-                            s.share_sound_wanted,
-                            &s.local_video,
-                            live.audio.as_ref(),
-                        ),
-                        false,
-                        &mut s.software_audio,
-                        control,
-                        timeline,
-                    );
-                }
+                s.share_pending = None;
                 control.send(CallUpdate::Notice(ON_HOLD_NOTICE.into()));
             } else if s.next.is_some() {
-                s.share_pending = Some(source);
+                s.share_pending = Some(command);
                 control.send(CallUpdate::Notice(SHARE_QUEUED_NOTICE.into()));
             } else if direct && s.local_video.share_sending() {
-                match start_prepared_share(&mut s.local_video, &source, control).await {
-                    Ok(()) => announce_share(control, &source),
-                    Err(error) => control.send(CallUpdate::Notice(notice_with_detail(
-                        SHARING_START_NOTICE,
-                        error,
-                    ))),
+                match start_prepared_share(&mut s.local_video, source, control).await {
+                    Ok(()) => announce_share(control, source),
+                    Err(error) => report_share_start_failure(&s.local_video, control, error),
                 }
             } else if direct && (s.same_peer.is_some() || s.glare_resend.is_some()) {
                 if s.local_video.portal_awaiting_start() {
                     // The picked capture is already bound: keep the
                     // pick and start it once the change settles.
-                    s.share_pending = Some(source);
+                    s.share_pending = Some(command);
                     control.send(CallUpdate::Notice(SHARE_QUEUED_NOTICE.into()));
                 } else {
                     control.send(CallUpdate::Notice(CHANGE_RUNNING_NOTICE.into()));
@@ -797,9 +789,9 @@ pub(super) async fn on_command(
                     error,
                 )));
             } else if direct {
-                match start_prepared_share(&mut s.local_video, &source, control).await {
+                match start_prepared_share(&mut s.local_video, source, control).await {
                     Ok(()) => {
-                        announce_share(control, &source);
+                        announce_share(control, source);
                         sync_software_audio(
                             &s.factory,
                             options,
@@ -858,10 +850,7 @@ pub(super) async fn on_command(
                             }
                         }
                     }
-                    Err(error) => control.send(CallUpdate::Notice(notice_with_detail(
-                        SHARING_START_NOTICE,
-                        error,
-                    ))),
+                    Err(error) => report_share_start_failure(&s.local_video, control, error),
                 }
             } else if !video_possible(s.remote_set, s.layout, s.negotiator.path())
                 || !s.local_video.share_sending()
@@ -884,15 +873,15 @@ pub(super) async fn on_command(
                     s.next = pending.or(s.next.take());
                 }
                 if s.next.is_some() {
-                    s.share_pending = Some(source);
+                    s.share_pending = Some(command);
                     control.send(CallUpdate::Notice(SHARE_QUEUED_NOTICE.into()));
                 } else {
                     control.send(CallUpdate::Notice(NOT_CONNECTED_FOR_VIDEO.into()));
                 }
             } else {
-                match start_prepared_share(&mut s.local_video, &source, control).await {
+                match start_prepared_share(&mut s.local_video, source, control).await {
                     Ok(()) => {
-                        announce_share(control, &source);
+                        announce_share(control, source);
                         tell_mixer_share(s, timeline);
                         sync_software_audio(
                             &s.factory,
@@ -914,16 +903,15 @@ pub(super) async fn on_command(
                             timeline,
                         );
                     }
-                    Err(error) => control.send(CallUpdate::Notice(notice_with_detail(
-                        SHARING_START_NOTICE,
-                        error,
-                    ))),
+                    Err(error) => report_share_start_failure(&s.local_video, control, error),
                 }
             }
             // A pick that neither started nor waits in the queue has no
             // Stop button: stop its capture so share works again.
-            if s.share_pending.is_none() && s.local_video.pick_waiting_for_line() {
-                s.local_video.stop_share();
+            if s.share_pending.is_none()
+                && s.local_video.pick_waiting_for_line()
+                && drop_unstarted_portal(&mut s.local_video, control)
+            {
                 sync_software_audio(
                     &s.factory,
                     options,
@@ -945,11 +933,23 @@ pub(super) async fn on_command(
                 );
             }
         }
-        Some(CallCommand::StopShare) => {
+        Some(command @ (CallCommand::StopShare | CallCommand::PortalShareEnded { .. })) => {
+            let picker_ended = if let CallCommand::PortalShareEnded { generation, notice } = command
+            {
+                if !s.local_video.is_current_portal(generation) {
+                    return Ok(DriveStep::Stay);
+                }
+                if let Some(notice) = notice {
+                    control.send(CallUpdate::Notice(notice));
+                }
+                true
+            } else {
+                false
+            };
             let direct = s.layout == Layout::OneToOne && s.negotiator.path() == MediaPath::Direct;
             s.share_pending = None;
             s.portal_pending = None;
-            if s.local_video.drop_unstarted_portal() {
+            if drop_unstarted_portal(&mut s.local_video, control) {
                 sync_software_audio(
                     &s.factory,
                     options,
@@ -972,6 +972,8 @@ pub(super) async fn on_command(
             } else if direct
                 && s.local_video.sharing()
                 && (s.same_peer.is_some() || s.glare_resend.is_some())
+                && !picker_ended
+                && !s.local_video.uses_macos_picker()
             {
                 control.send(CallUpdate::Notice(CHANGE_RUNNING_NOTICE.into()));
             } else if direct && s.local_video.sharing() {
@@ -996,7 +998,11 @@ pub(super) async fn on_command(
                     control,
                     timeline,
                 );
-                offer_share_stop(s, timeline).await;
+                if s.same_peer.is_some() || s.glare_resend.is_some() {
+                    s.share_stop_pending = true;
+                } else {
+                    offer_share_stop(s, timeline).await;
+                }
             } else if s.local_video.sharing() {
                 stop_mixer_share(s, options, live, control, timeline);
             }
@@ -1519,6 +1525,12 @@ pub(super) async fn on_command(
             }
         }
         Some(CallCommand::Hold(hold)) => {
+            if hold && s.local_video.uses_macos_picker() {
+                s.portal_pending = None;
+                if drop_unstarted_portal(&mut s.local_video, control) {
+                    s.share_pending = None;
+                }
+            }
             if !s.remote_set
                 || s.local_hold == hold
                 || s.same_peer.is_some()
@@ -1536,6 +1548,17 @@ pub(super) async fn on_command(
                     live.audio.as_ref(),
                     s.software_audio.as_ref(),
                 );
+                if s.local_video.uses_macos_picker() && s.local_video.sharing() {
+                    s.local_video.stop_share();
+                    clear_share(control);
+                    park_share_audio(
+                        &mut s.software_audio,
+                        &s.current.peer,
+                        &s.track,
+                        control,
+                        timeline,
+                    );
+                }
             }
             if hold && s.local_video.camera_on() {
                 s.local_video.stop_camera();
@@ -1665,6 +1688,7 @@ pub(super) async fn hangup(
     timeline: &Timeline,
     state: &mut CallState,
 ) -> DriveStep {
+    s.local_video.stop_picker_frames_before_end();
     // The window closes now, so nobody may hear the user during the steps below.
     silence_for_hold(
         true,
@@ -1689,4 +1713,77 @@ pub(super) async fn hangup(
     )
     .await;
     DriveStep::Stop
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn picker_capture_starts_only_after_desktop_acknowledgement() {
+        let (mut handle, mut control) = crate::call_channel();
+        handle.require_share_preparation();
+        let first_frame = Cell::new(false);
+        let capture = start_after_share_preparation(true, &mut control, || {
+            first_frame.set(true);
+            Ok(())
+        });
+        let mut capture = std::pin::pin!(capture);
+        tokio::select! {
+            result = &mut capture => panic!("picker started before suppression: {result:?}"),
+            update = handle.updates.recv() => {
+                let Some(CallUpdate::PreparingShare(request)) = update else {
+                    panic!("expected preparation request");
+                };
+                assert!(!first_frame.get());
+                request.ready();
+            }
+        }
+        capture.await.unwrap();
+        assert!(first_frame.get());
+    }
+
+    #[tokio::test]
+    async fn an_unacknowledged_picker_never_starts_capture() {
+        let (mut handle, mut control) = crate::call_channel();
+        handle.require_share_preparation();
+        let capture = start_after_share_preparation(true, &mut control, || {
+            panic!("capture started without desktop suppression")
+        });
+        let mut capture = std::pin::pin!(capture);
+        let request = tokio::select! {
+            result = &mut capture => panic!("expected the picker to wait: {result:?}"),
+            update = handle.updates.recv() => update.unwrap(),
+        };
+        assert!(matches!(request, CallUpdate::PreparingShare(_)));
+        assert!(matches!(capture.await, Err(Error::Callback(_))));
+        drop(request);
+    }
+
+    #[tokio::test]
+    async fn stopping_while_the_picker_waits_for_acknowledgement_prevents_capture() {
+        let (mut handle, mut control) = crate::call_channel();
+        handle.require_share_preparation();
+        let capture = start_after_share_preparation(true, &mut control, || {
+            panic!("capture started after stop")
+        });
+        let result = {
+            let mut capture = std::pin::pin!(capture);
+            tokio::select! {
+                result = &mut capture => panic!("expected the picker to wait: {result:?}"),
+                update = handle.updates.recv() => {
+                    let Some(CallUpdate::PreparingShare(request)) = update else {
+                        panic!("expected preparation request");
+                    };
+                    handle.commands.send(CallCommand::StopShare).unwrap();
+                    request.ready();
+                }
+            }
+            capture.await
+        };
+        assert!(matches!(result, Err(Error::Cancelled)));
+        assert_eq!(control.try_recv_command(), Some(CallCommand::StopShare));
+    }
 }

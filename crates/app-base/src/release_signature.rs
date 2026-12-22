@@ -97,25 +97,34 @@ pub fn verify_tag(tag: &str, bytes: &[u8], signature: &str) -> Result<(), String
 
 /// Staged executables must still match both signatures, including on startup.
 pub fn verify_file(file: &Path, tag: &str) -> Result<(), String> {
+    verified_bytes(file, tag).map(drop)
+}
+
+pub(crate) fn verified_bytes(file: &Path, tag: &str) -> Result<Vec<u8>, String> {
     match PUBLIC_KEYS.get() {
-        Some(keys) => verify_file_with_keys(file, tag, keys),
+        Some(keys) => verified_bytes_with_keys(file, tag, keys),
         None => Err("this build has no release verification key".to_owned()),
     }
 }
 
-pub(crate) fn verify_file_with_keys(
+pub(crate) fn verified_bytes_with_keys(
     file: &Path,
     tag: &str,
     keys: &[[u8; PUBLIC_KEY_BYTES]],
-) -> Result<(), String> {
-    let signature = std::fs::read_to_string(signature_path(file))
+) -> Result<Vec<u8>, String> {
+    use crate::updater::read_staged_file;
+
+    let signature = read_staged_file(&signature_path(file))
         .map_err(|error| format!("read staged update signature: {error}"))?;
-    let tag_signature = std::fs::read_to_string(tag_signature_path(file))
+    let tag_signature = read_staged_file(&tag_signature_path(file))
         .map_err(|error| format!("read staged update version signature: {error}"))?;
-    let bytes = std::fs::read(file).map_err(|error| error.to_string())?;
-    verify_with_any(keys, &bytes, &signature)?;
-    verify_with_any(keys, tag_message(tag, &bytes).as_bytes(), &tag_signature)
-        .map_err(|_| "staged update signature does not match its version".to_owned())
+    let signature = std::str::from_utf8(&signature).map_err(|error| error.to_string())?;
+    let tag_signature = std::str::from_utf8(&tag_signature).map_err(|error| error.to_string())?;
+    let bytes = read_staged_file(file).map_err(|error| error.to_string())?;
+    verify_with_any(keys, &bytes, signature)?;
+    verify_with_any(keys, tag_message(tag, &bytes).as_bytes(), tag_signature)
+        .map_err(|_| "staged update signature does not match its version".to_owned())?;
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -139,9 +148,9 @@ mod tests {
         std::fs::write(&file, b"MZ release").unwrap();
         std::fs::write(signature_path(&file), "").unwrap();
         assert!(verify_file(&file, "v1.2.0").is_err());
-        assert!(verify_file_with_keys(&file, "v1.2.0", &[[1; 32]]).is_err());
+        assert!(verified_bytes_with_keys(&file, "v1.2.0", &[[1; 32]]).is_err());
         std::fs::remove_file(signature_path(&file)).unwrap();
-        assert!(verify_file_with_keys(&file, "v1.2.0", &[[1; 32]]).is_err());
+        assert!(verified_bytes_with_keys(&file, "v1.2.0", &[[1; 32]]).is_err());
         assert!(!crate::updater::self_update_allowed());
     }
 

@@ -17,7 +17,7 @@ pub async fn connect_caldav(
     password: &str,
 ) -> Result<String, String> {
     let url = normalize_url(url)?;
-    let client = CalDavClient::new(username, password).map_err(|e| e.to_string())?;
+    let client = CalDavClient::new(&url, username, password).map_err(|e| e.to_string())?;
     let discovered = discover_caldav(&client, &url)
         .await
         .map_err(|e| e.to_string())?;
@@ -79,7 +79,7 @@ pub async fn fetch_caldav_events(
                 continue;
             }
         };
-        let client = match CalDavClient::new(&account.username, &password) {
+        let client = match CalDavClient::new(&account.url, &account.username, &password) {
             Ok(client) => client,
             Err(error) => {
                 failures.push(format!("CalDAV {}: {error}", account.username));
@@ -116,7 +116,8 @@ pub async fn insert_caldav_event(
         .caldav_account(account_id)
         .ok_or_else(|| tr("state.calendar.caldav_account_missing"))?;
     let password = load_password_async(account_id.to_owned()).await?;
-    let client = CalDavClient::new(&account.username, password).map_err(|e| e.to_string())?;
+    let client =
+        CalDavClient::new(&account.url, &account.username, password).map_err(|e| e.to_string())?;
     client
         .put_event(calendar_id, draft, Utc::now())
         .await
@@ -147,7 +148,8 @@ pub async fn respond_caldav_event(
         })
         .ok_or_else(|| tr("state.calendar.caldav_address_missing"))?;
     let notified = account.schedule_outbox.is_some();
-    let client = CalDavClient::new(&account.username, password).map_err(|e| e.to_string())?;
+    let client =
+        CalDavClient::new(&account.url, &account.username, password).map_err(|e| e.to_string())?;
     let href = href_from_object_id(href).to_owned();
     client
         .update_partstat(&href, None, &mailto, partstat_for_reply(reply))
@@ -167,7 +169,8 @@ pub async fn delete_caldav_event(
         .caldav_account(account_id)
         .ok_or_else(|| tr("state.calendar.caldav_account_missing"))?;
     let password = load_password_async(account_id.to_owned()).await?;
-    let client = CalDavClient::new(&account.username, password).map_err(|e| e.to_string())?;
+    let client =
+        CalDavClient::new(&account.url, &account.username, password).map_err(|e| e.to_string())?;
     let href = href_from_object_id(object_id);
     if series {
         client

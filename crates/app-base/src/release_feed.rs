@@ -15,7 +15,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::release_signature;
-use crate::updater::UpdatePaths;
+use crate::updater::{UpdatePaths, staged_tag, write_executable};
 
 pub const FIRST_CHECK_DELAY: Duration = Duration::from_secs(60);
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
@@ -223,6 +223,9 @@ pub fn verify_download(asset: &ReleaseAsset, bytes: &[u8]) -> Result<(), String>
 }
 
 fn already_staged(paths: &UpdatePaths, tag: &str) -> bool {
+    let Ok(_lock) = paths.lock_update() else {
+        return false;
+    };
     already_staged_with_verifier(paths, tag, release_signature::verify_file)
 }
 
@@ -231,9 +234,7 @@ fn already_staged_with_verifier(
     tag: &str,
     verify: impl FnOnce(&std::path::Path, &str) -> Result<(), String>,
 ) -> bool {
-    paths.update_exe.exists()
-        && fs::read_to_string(&paths.version_file).is_ok_and(|staged| staged.trim() == tag)
-        && verify(&paths.update_exe, tag).is_ok()
+    staged_tag(paths).is_ok_and(|staged| staged == tag) && verify(&paths.update_exe, tag).is_ok()
 }
 
 fn signature_asset(release: &Release, asset: &ReleaseAsset, suffix: &str) -> Option<String> {
@@ -289,57 +290,48 @@ fn stage(
     tag: &str,
     bytes: &[u8],
     signatures: &UpdateSignatures,
-) -> Result<(), String> {
-    let directory = paths
-        .update_exe
-        .parent()
-        .ok_or_else(|| "no update directory".to_owned())?;
+) -> Result<bool, String> {
+    let directory = paths.update_directory()?;
     fs::create_dir_all(directory).map_err(|error| error.to_string())?;
-    match fs::remove_file(&paths.version_file) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(format!("clear staged update version: {error}")),
+    let _lock = paths.lock_update()?;
+    // Another account may have finished downloading while this one was on the network.
+    if already_staged_with_verifier(paths, tag, release_signature::verify_file) {
+        return Ok(false);
     }
-    let mut temporary =
-        tempfile::NamedTempFile::new_in(directory).map_err(|error| error.to_string())?;
-    temporary
-        .write_all(bytes)
-        .map_err(|error| error.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
+    let mut executable = new_stage_file(directory)?;
+    write_executable(executable.as_file_mut(), bytes).map_err(|error| error.to_string())?;
+    let binary = stage_metadata(directory, signatures.binary.as_bytes())?;
+    let version_signature = stage_metadata(directory, signatures.tag.as_bytes())?;
+    let version = stage_metadata(directory, tag.as_bytes())?;
+    for (temporary, path) in [
+        (executable, paths.update_exe.clone()),
+        (binary, release_signature::signature_path(&paths.update_exe)),
+        (
+            version_signature,
+            release_signature::tag_signature_path(&paths.update_exe),
+        ),
+        (version, paths.version_file.clone()),
+    ] {
         temporary
-            .as_file()
-            .set_permissions(fs::Permissions::from_mode(0o755))
-            .map_err(|error| error.to_string())?;
+            .persist(path)
+            .map_err(|error| error.error.to_string())?;
     }
-    temporary
-        .persist(&paths.update_exe)
-        .map_err(|error| error.error.to_string())?;
-    write_staged_metadata(
-        &release_signature::signature_path(&paths.update_exe),
-        signatures.binary.as_bytes(),
-    )?;
-    write_staged_metadata(
-        &release_signature::tag_signature_path(&paths.update_exe),
-        signatures.tag.as_bytes(),
-    )?;
-    write_staged_metadata(&paths.version_file, tag.as_bytes())
+    Ok(true)
 }
 
-fn write_staged_metadata(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
-    let directory = path
-        .parent()
-        .ok_or_else(|| "no update directory".to_owned())?;
-    let mut temporary =
-        tempfile::NamedTempFile::new_in(directory).map_err(|error| error.to_string())?;
+fn new_stage_file(directory: &std::path::Path) -> Result<tempfile::NamedTempFile, String> {
+    tempfile::NamedTempFile::new_in(directory).map_err(|error| error.to_string())
+}
+
+fn stage_metadata(
+    directory: &std::path::Path,
+    bytes: &[u8],
+) -> Result<tempfile::NamedTempFile, String> {
+    let mut temporary = new_stage_file(directory)?;
     temporary
         .write_all(bytes)
         .map_err(|error| error.to_string())?;
-    temporary
-        .persist(path)
-        .map_err(|error| error.error.to_string())?;
-    Ok(())
+    Ok(temporary)
 }
 
 /// A newer release this platform can install.
@@ -441,7 +433,7 @@ pub fn download_update(
             return Ok(());
         }
         let (bytes, signatures) = download_verified(&client, &update, Some(&progress)).await?;
-        stage(&paths, &update.tag, &bytes, &signatures)
+        stage(&paths, &update.tag, &bytes, &signatures).map(drop)
     })
 }
 
@@ -461,8 +453,8 @@ pub fn fetch_update(
             return Ok(None);
         }
         let (bytes, signatures) = download_verified(&client, &update, None).await?;
-        stage(&paths, &update.tag, &bytes, &signatures)?;
-        Ok(Some(update.tag))
+        let staged = stage(&paths, &update.tag, &bytes, &signatures)?;
+        Ok(staged.then_some(update.tag))
     })
 }
 
@@ -622,8 +614,13 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let paths = UpdatePaths::beside(&directory.path().join("teams"));
         stage(&paths, "v0.2.0", EXECUTABLE_MAGIC, &signatures).unwrap();
+        assert_eq!(
+            release_signature::verified_bytes_with_keys(&paths.update_exe, "v0.2.0", &[key])
+                .unwrap(),
+            EXECUTABLE_MAGIC
+        );
         let verify = |file: &std::path::Path, tag: &str| {
-            release_signature::verify_file_with_keys(file, tag, &[key])
+            release_signature::verified_bytes_with_keys(file, tag, &[key]).map(drop)
         };
         assert!(already_staged_with_verifier(&paths, "v0.2.0", verify));
         fs::write(&paths.version_file, "v0.3.0").unwrap();
@@ -677,9 +674,44 @@ mod tests {
         assert!(!already_staged_with_verifier(
             &paths,
             "v0.2.0",
-            |file, tag| { release_signature::verify_file_with_keys(file, tag, &[[1; 32]]) }
+            |file, tag| {
+                release_signature::verified_bytes_with_keys(file, tag, &[[1; 32]]).map(drop)
+            }
         ));
         assert!(!already_staged(&paths, "v0.3.0"));
+    }
+
+    #[test]
+    fn staging_waits_for_the_install_transaction() {
+        use std::sync::mpsc::{self, RecvTimeoutError};
+
+        let directory = tempfile::tempdir().unwrap();
+        let paths = UpdatePaths::beside(&directory.path().join("teams"));
+        let signatures = UpdateSignatures {
+            binary: "binary signature".to_owned(),
+            tag: "version signature".to_owned(),
+        };
+        stage(&paths, "v0.2.0", b"first", &signatures).unwrap();
+        let lock = paths.lock_update().unwrap();
+        let other_paths = paths.clone();
+        let (starting, started) = mpsc::channel();
+        let (finished, result) = mpsc::channel();
+        let stager = std::thread::spawn(move || {
+            starting.send(()).unwrap();
+            let _ = finished.send(stage(&other_paths, "v0.3.0", b"second", &signatures));
+        });
+        started.recv().unwrap();
+        assert!(matches!(
+            result.recv_timeout(Duration::from_millis(100)),
+            Err(RecvTimeoutError::Timeout)
+        ));
+        assert_eq!(staged_tag(&paths).unwrap(), "v0.2.0");
+        assert_eq!(fs::read(&paths.update_exe).unwrap(), b"first");
+        drop(lock);
+        assert!(result.recv().unwrap().unwrap());
+        stager.join().unwrap();
+        assert_eq!(staged_tag(&paths).unwrap(), "v0.3.0");
+        assert_eq!(fs::read(&paths.update_exe).unwrap(), b"second");
     }
 
     #[cfg(unix)]
@@ -712,5 +744,33 @@ mod tests {
         assert_eq!(fs::read(&sentinel).unwrap(), b"unchanged");
         assert_eq!(fs::read(&paths.update_exe).unwrap(), EXECUTABLE_MAGIC);
         assert_eq!(fs::read_to_string(&paths.version_file).unwrap(), "v0.2.0");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn staging_refuses_a_symlinked_directory_or_lock() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir().unwrap();
+        let paths = UpdatePaths::beside(&directory.path().join("teams"));
+        let update_directory = paths.update_directory().unwrap();
+        let sentinel_directory = directory.path().join("sentinel");
+        fs::create_dir(&sentinel_directory).unwrap();
+        symlink(&sentinel_directory, update_directory).unwrap();
+        let signatures = UpdateSignatures {
+            binary: "binary signature".to_owned(),
+            tag: "version signature".to_owned(),
+        };
+        assert!(stage(&paths, "v0.2.0", EXECUTABLE_MAGIC, &signatures).is_err());
+        assert_eq!(fs::read_dir(&sentinel_directory).unwrap().count(), 0);
+
+        fs::remove_file(update_directory).unwrap();
+        fs::create_dir(update_directory).unwrap();
+        let sentinel = sentinel_directory.join("sentinel");
+        fs::write(&sentinel, b"unchanged").unwrap();
+        symlink(&sentinel, update_directory.join("update.lock")).unwrap();
+        assert!(stage(&paths, "v0.2.0", EXECUTABLE_MAGIC, &signatures).is_err());
+        assert!(!paths.version_file.exists());
+        assert_eq!(fs::read(&sentinel).unwrap(), b"unchanged");
     }
 }

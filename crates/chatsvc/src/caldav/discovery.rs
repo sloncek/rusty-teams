@@ -75,57 +75,47 @@ async fn user_scheduling(
     Ok((addresses, outbox))
 }
 
-/// Resolves a server's `<d:href>`. The client sends the password to the result, so it stays on the
-/// base's site: the same host, or one of its parent domain (iCloud moves `caldav.icloud.com` to
-/// `p52-caldav.icloud.com`), and never from https to http.
+/// Resolves a server's `<d:href>` without trusting arbitrary sibling hosts.
 pub fn resolve_url(base: &str, href: &str) -> Result<String> {
     let base = Url::parse(base).map_err(|e| Error::UnexpectedAnswer(e.to_string()))?;
     let resolved = base
         .join(href)
         .map_err(|e| Error::UnexpectedAnswer(e.to_string()))?;
-    if !same_site(&base, &resolved) {
-        return Err(Error::UnexpectedAnswer(format!(
-            "CalDAV refused a link to another site: {}",
-            resolved.host_str().unwrap_or_default()
-        )));
+    if !allows_credentials(&base, &resolved) {
+        return Err(Error::UnexpectedAnswer(
+            "CalDAV refused a link outside its server origin".into(),
+        ));
     }
-    reject_https_downgrade(base.as_str(), resolved.as_str())?;
     Ok(resolved.to_string())
 }
 
-fn same_site(base: &Url, resolved: &Url) -> bool {
-    if !matches!(resolved.scheme(), "http" | "https") {
+pub(super) fn allows_credentials(configured: &Url, target: &Url) -> bool {
+    let supported = |url: &Url| {
+        matches!(url.scheme(), "http" | "https")
+            && url.host().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+    };
+    if !supported(configured) || !supported(target) {
         return false;
     }
-    let (Some(base_host), Some(host)) = (base.host_str(), resolved.host_str()) else {
-        return false;
-    };
-    if host == base_host {
-        return resolved.port_or_known_default() == base.port_or_known_default()
-            || resolved.scheme() != base.scheme();
-    }
-    // Without a public suffix list a parent such as `co.uk` must not count as a site: its first
-    // label has to be longer than any second-level suffix (co, com, org, ac, gov).
-    let site = match base_host.split_once('.') {
-        Some((_, parent))
-            if parent
-                .split_once('.')
-                .is_some_and(|(label, _)| label.len() > 3) =>
-        {
-            parent
-        }
-        _ => base_host,
-    };
-    resolved.port().is_none() && host.ends_with(&format!(".{site}"))
+    configured.origin() == target.origin()
+        || (icloud_caldav_endpoint(configured) && icloud_caldav_endpoint(target))
 }
 
-pub fn reject_https_downgrade(from: &str, to: &str) -> Result<()> {
-    if from.starts_with("https://") && to.starts_with("http://") {
-        return Err(Error::UnexpectedAnswer(
-            "CalDAV refused HTTPS to HTTP redirect (credentials would be sent in cleartext)".into(),
-        ));
-    }
-    Ok(())
+// iCloud discovery can return a numbered CalDAV shard instead of the configured endpoint.
+fn icloud_caldav_endpoint(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.port().is_none()
+        && url.host_str().is_some_and(|host| {
+            host == "caldav.icloud.com"
+                || host
+                    .strip_prefix('p')
+                    .and_then(|host| host.strip_suffix("-caldav.icloud.com"))
+                    .is_some_and(|id| {
+                        !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())
+                    })
+        })
 }
 
 #[cfg(test)]
@@ -133,7 +123,7 @@ mod resolve_tests {
     use super::resolve_url;
 
     #[test]
-    fn hrefs_stay_on_the_servers_site() {
+    fn hrefs_stay_on_the_original_origin_or_an_icloud_calendar_shard() {
         let base = "https://caldav.icloud.com/dav/";
         assert_eq!(
             resolve_url(base, "/123/principal/").unwrap(),
@@ -144,15 +134,26 @@ mod resolve_tests {
             "https://p52-caldav.icloud.com/123/calendars/"
         );
         for foreign in [
-            "http://other.example/steal",
-            "//other.example/steal",
-            "https://other.example/steal",
+            "http://other.example/calendar",
+            "//other.example/calendar",
+            "https://other.example/calendar",
             "http://caldav.icloud.com/dav/",
             "https://caldav.icloud.com:8443/dav/",
-            "file:///etc/passwd",
+            "https://p52-caldav.icloud.com:8443/dav/",
+            "https://www.icloud.com/dav/",
+            "https://p52-caldav.icloud.com.example/dav/",
+            "https://guest@caldav.icloud.com/dav/",
+            "file:///tmp/calendar",
         ] {
             assert!(resolve_url(base, foreign).is_err(), "{foreign}");
         }
-        assert!(resolve_url("https://dav.example.co.uk/", "https://evil.co.uk/").is_err());
+        assert!(resolve_url("https://dav.example.co.uk/", "https://calendar.co.uk/").is_err());
+        assert!(
+            resolve_url(
+                "https://calendar.one.example/",
+                "https://calendar.two.example/"
+            )
+            .is_err()
+        );
     }
 }

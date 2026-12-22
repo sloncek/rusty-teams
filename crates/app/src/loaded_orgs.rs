@@ -483,14 +483,15 @@ impl MainRoot {
 
             let weak = cx.weak_entity();
             cx.set_global(BeforeShareCapture(std::rc::Rc::new(move |cx| {
-                let _ = weak.update(cx, |root, cx| {
+                weak.update(cx, |root, cx| {
                     for (_, shell) in &root.shells {
                         shell.update(cx, |shell, cx| {
                             shell.suppress_messenger();
                             cx.notify();
                         });
                     }
-                });
+                })
+                .is_ok()
             })));
         }
         root.claim_close(window, cx);

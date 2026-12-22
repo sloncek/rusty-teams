@@ -15,6 +15,8 @@ Options were: OAuth per host, app password in SQLite like Google tokens, or app 
 
 Connect CalDAV with server URL, username, and app password (Basic auth). Credentials stay on the device. The app password lives in the OS keyring (Secret Service, Keychain, Credential Manager). SQLite keeps URL, username, calendar list, and selection only. Diagnostics and support bundles redact URL userinfo, username, and password.
 
+Authenticated requests, including those using previously saved calendar links, stay on the configured origin. The exception is iCloud over default-port HTTPS: its CalDAV entry point and numbered CalDAV servers can refer to each other. For other servers that move CalDAV to a different origin, configure that server's final HTTPS URL.
+
 RSVP updates the local `PARTSTAT` when the user is an attendee. The UI treats the response as delivered to organizers only when the server advertises scheduling (RFC 6638 schedule-outbox). One write target sends invitations: Outlook when it is among the targets, otherwise CalDAV alone.
 
 Digest auth (Baïkal default) is unsupported; the connect error says so. HTTPS must not downgrade to HTTP on redirect. TLS uses the system trust store; there is no «ignore certificate» switch.

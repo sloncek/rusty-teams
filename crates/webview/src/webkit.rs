@@ -279,15 +279,12 @@ impl WebKitTransport {
     /// Call after dropping the host using this profile. WebKit owns its storage location.
     pub fn remove_profile(path: &Path) -> Result<()> {
         let file = path.join("profile-id");
-        if !file.exists() {
-            return Ok(());
-        }
-        let id = Uuid::parse_str(
-            std::fs::read_to_string(&file)
-                .map_err(|_| failure())?
-                .trim(),
-        )
-        .map_err(|_| failure())?;
+        let text = match std::fs::read_to_string(&file) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(_) => return Err(failure()),
+        };
+        let id = Uuid::parse_str(text.trim()).map_err(|_| failure())?;
         remove_data_store(id)?;
         std::fs::remove_file(file).map_err(|_| failure())?;
         let _ = std::fs::remove_dir(path);

@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use app_base::ui_locale::{tr, tr_with};
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _};
 use gpui_kit::*;
 use store::account::Account;
 
@@ -22,6 +22,8 @@ use crate::app_state::AppState;
 const MARKER_FILE: &str = "sign-out-pending";
 #[cfg(any(target_os = "macos", windows))]
 pub(crate) const MESSENGER_PROFILES: &str = "messenger-preview";
+#[cfg(target_os = "macos")]
+const DETACHED_MESSENGER_PREFIX: &str = "messenger-sign-out-";
 /// Account files and folders in the data folder, besides the cache databases. Both contexts are
 /// covered: a personal sign-in keeps its images and its `account-context.json` too.
 const ACCOUNT_ENTRIES: [&str; 7] = [
@@ -52,9 +54,6 @@ const REMOVE_WAIT: Duration = Duration::from_secs(10);
 const REMOVE_POLL: Duration = Duration::from_millis(250);
 /// The OS keyring may wait on an unlock prompt; the start does not wait longer than this.
 const KEYRING_WAIT: Duration = Duration::from_secs(5);
-/// A start that cannot finish the sign-out tries again on the next start, at most this often,
-/// so a file that never goes does not remove every new sign-in after it.
-const MAX_ATTEMPTS: u32 = 3;
 /// The browser gets this long to close by itself before it is killed.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 const BROWSER_CLOSE_WAIT: Duration = Duration::from_secs(4);
@@ -175,36 +174,105 @@ fn marker_path(account: &Account) -> Option<PathBuf> {
 /// removes the session and the account's files of both contexts. Linux and macOS find their
 /// sign-in browser profiles themselves, Windows the WebView2 folders.
 ///
-/// When something cannot be removed the marker stays, so the next start tries again (up to
-/// [`MAX_ATTEMPTS`] starts). Returns the text key of the notice the window shows then.
-pub fn finish_pending(account: &Account) -> Option<&'static str> {
-    let marker = marker_path(account).filter(|marker| marker.exists())?;
-    let data_dir = marker.parent()?;
-    let attempt = attempts(&std::fs::read_to_string(&marker).unwrap_or_default()) + 1;
-    app_base::diagnostics::record(format!("sign-out: finishing, attempt {attempt}"));
-    let failed = remove_account(account, data_dir);
-    if failed.is_empty() {
-        let _ = std::fs::remove_file(&marker);
+/// An error prohibits opening the account. A warning only concerns already detached profiles.
+pub fn finish_pending(
+    account: &Account,
+    owns_cleanup: bool,
+) -> Result<Option<&'static str>, &'static str> {
+    let Some(data_dir) = account.data_local_dir() else {
+        return Ok(None);
+    };
+    let incomplete = "sign_out.incomplete";
+    let marker = data_dir.join(MARKER_FILE);
+    let pending = match std::fs::symlink_metadata(&marker) {
+        Ok(metadata) if metadata.is_file() => true,
+        Ok(_) => {
+            app_base::diagnostics::record("sign-out: invalid pending marker");
+            return Err(incomplete);
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => {
+            app_base::diagnostics::record(format!(
+                "sign-out: cannot check pending marker: {error}"
+            ));
+            return Err(incomplete);
+        }
+    };
+    if !owns_cleanup {
+        return if pending { Err(incomplete) } else { Ok(None) };
+    }
+    if pending {
+        let failed = remove_account(account, &data_dir);
+        if !failed.is_empty() {
+            app_base::diagnostics::record(format!("sign-out: incomplete: {}", failed.join("; ")));
+            return Err(incomplete);
+        }
+        std::fs::remove_file(&marker).map_err(|error| {
+            app_base::diagnostics::record(format!(
+                "sign-out: cannot clear pending marker: {error}"
+            ));
+            incomplete
+        })?;
         app_base::diagnostics::record("sign-out: account removed from this device");
-        return None;
     }
-    let failed = failed.join("; ");
-    if attempt < MAX_ATTEMPTS && std::fs::write(&marker, attempt.to_string()).is_ok() {
-        app_base::diagnostics::record(format!("sign-out: tries again on the next start: {failed}"));
-        return Some("sign_out.incomplete");
+    #[cfg(target_os = "macos")]
+    if let Err(error) = clear_detached_messenger_profiles(&data_dir) {
+        app_base::diagnostics::record(format!("sign-out: detached Messenger profiles: {error}"));
+        return Ok(Some(incomplete));
     }
-    let _ = std::fs::remove_file(&marker);
-    app_base::diagnostics::record(format!("sign-out: given up: {failed}"));
-    Some("sign_out.given_up")
+    Ok(None)
 }
 
-fn attempts(marker_text: &str) -> u32 {
-    marker_text.trim().parse().unwrap_or(0)
+pub fn show_startup_blocked(key: &'static str) {
+    let locale = app_base::ui_locale::effective_locale(app_base::ui_locale::LocalePreference::Auto);
+    app_base::ui_locale::apply_locale(locale);
+    eprintln!("{}", tr(key));
+    Application::with_platform(gpui_kit::platform::current_platform(false)).run(move |cx| {
+        gpui_kit::init(cx);
+        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        let bounds = Bounds::centered(None, size(px(420.0), px(160.0)), cx);
+        let result = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..WindowOptions::default()
+            },
+            |_, cx| cx.new(|_| SignOutBlocked(key)),
+        );
+        if let Err(error) = result {
+            eprintln!("{error}");
+            cx.quit();
+        } else {
+            cx.activate(true);
+        }
+    });
+}
+
+struct SignOutBlocked(&'static str);
+
+impl Render for SignOutBlocked {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .justify_center()
+            .gap_3()
+            .p_6()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .child(tr(self.0))
+            .child(
+                Button::new("sign-out-blocked-close")
+                    .label(tr("common.close"))
+                    .on_click(|_, _, cx| cx.quit()),
+            )
+    }
 }
 
 /// Removes the session and the account's files of both contexts. Returns what could not be
 /// removed.
 fn remove_account(account: &Account, data_dir: &Path) -> Vec<String> {
+    let mut failures = Vec::new();
     #[cfg(windows)]
     let _ = account;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -225,48 +293,102 @@ fn remove_account(account: &Account, data_dir: &Path) -> Vec<String> {
         app_base::account_context::TeamsContext::Personal,
     ] {
         let profile = crate::account_session::webkit_profile_path(account, context, None);
-        if profile.exists()
-            && let Err(error) = webview::webkit::WebKitTransport::remove_profile(&profile)
-        {
-            return vec![format!("WebKit profile removal failed: {error}")];
+        if let Err(error) = webview::webkit::WebKitTransport::remove_profile(&profile) {
+            failures.push(format!("WebKit profile removal failed: {error}"));
         }
     }
     #[cfg(target_os = "macos")]
-    if let Err(error) =
-        webview::messenger_macos::remove_profiles(&data_dir.join(MESSENGER_PROFILES))
-    {
-        return vec![format!("Messenger WebKit profile removal failed: {error}")];
+    if let Err(error) = detach_messenger_profiles(data_dir) {
+        failures.push(format!("could not detach Messenger profiles: {error}"));
     }
-    remove_calendar_credentials(&account_paths(data_dir));
+    let paths = match account_paths(data_dir) {
+        Ok(paths) => paths,
+        Err(error) => {
+            failures.push(format!("could not list account files: {error}"));
+            return failures;
+        }
+    };
+    remove_calendar_credentials(&paths);
     // Listed after the caches were read: opening one may have left its journal files.
-    let mut targets = account_paths(data_dir);
+    let mut targets = match account_paths(data_dir) {
+        Ok(paths) => paths,
+        Err(error) => {
+            failures.push(format!("could not list account files: {error}"));
+            return failures;
+        }
+    };
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     targets.extend(browser_profiles(account));
     #[cfg(windows)]
     targets.extend(WEBVIEW_FOLDERS.map(|name| data_dir.join(name)));
-    remove_all(&targets, Instant::now() + REMOVE_WAIT)
-        .into_iter()
-        .map(|(path, error)| format!("{}: {error}", path.display()))
-        .collect()
+    failures.extend(
+        remove_all(&targets, Instant::now() + REMOVE_WAIT)
+            .into_iter()
+            .map(|(path, error)| format!("{}: {error}", path.display())),
+    );
+    failures
+}
+
+#[cfg(target_os = "macos")]
+fn detach_messenger_profiles(data_dir: &Path) -> std::io::Result<()> {
+    let active = data_dir.join(MESSENGER_PROFILES);
+    let detached = data_dir.join(format!(
+        "{DETACHED_MESSENGER_PREFIX}{}",
+        uuid::Uuid::new_v4()
+    ));
+    match std::fs::rename(active, detached) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn clear_detached_messenger_profiles(data_dir: &Path) -> std::io::Result<()> {
+    let entries = match std::fs::read_dir(data_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let mut failed = None;
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let is_detached = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(DETACHED_MESSENGER_PREFIX))
+            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok());
+        if !is_detached {
+            continue;
+        }
+        let path = entry.path();
+        let result = if entry.file_type()?.is_dir() {
+            webview::messenger_macos::remove_profiles(&path).and_then(|_| remove(&path))
+        } else {
+            remove(&path)
+        };
+        if let Err(error) = result {
+            failed.get_or_insert(error);
+        }
+    }
+    failed.map_or(Ok(()), Err)
 }
 
 /// The account's files and folders in the data folder. Logs, crash reports and caches that
 /// are not the account's (sounds, backgrounds) stay.
-fn account_paths(data_dir: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(data_dir) else {
-        return Vec::new();
-    };
-    let mut paths: Vec<PathBuf> = entries
-        .filter_map(Result::ok)
-        .filter(|entry| entry.file_name().to_str().is_some_and(is_account_entry))
-        .map(|entry| entry.path())
-        .collect();
+fn account_paths(data_dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut paths = Vec::new();
+    for entry in std::fs::read_dir(data_dir)? {
+        let entry = entry?;
+        if entry.file_name().to_str().is_some_and(is_account_entry) {
+            paths.push(entry.path());
+        }
+    }
     paths.sort();
-    paths
+    Ok(paths)
 }
 
 fn is_account_entry(name: &str) -> bool {
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(windows)]
     if name == MESSENGER_PROFILES {
         return true;
     }
@@ -434,14 +556,7 @@ mod tests {
 
     #[cfg(unix)]
     use super::remove_all;
-    use super::{account_paths, attempts, custom_session, is_account_entry, remove};
-
-    #[test]
-    fn counts_the_starts_that_tried() {
-        assert_eq!(attempts(""), 0);
-        assert_eq!(attempts("2\n"), 2);
-        assert_eq!(attempts("junk"), 0);
-    }
+    use super::{account_paths, custom_session, is_account_entry, remove};
 
     #[test]
     fn every_org_cache_and_its_journal_belong_to_the_account() {
@@ -491,13 +606,14 @@ mod tests {
         }
         std::fs::create_dir(root.path().join("images")).unwrap();
         let names: Vec<String> = account_paths(root.path())
+            .unwrap()
             .iter()
             .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, ["cache.sqlite3", "cache.sqlite3-wal", "images"]);
     }
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(windows)]
     #[test]
     fn sign_out_cleans_messenger_for_only_the_current_account() {
         let root = tempfile::tempdir().unwrap();
@@ -506,11 +622,32 @@ mod tests {
         let profile_name = super::MESSENGER_PROFILES;
         std::fs::create_dir_all(account.join(profile_name)).unwrap();
         std::fs::create_dir_all(other.join(profile_name)).unwrap();
-        let paths = account_paths(&account);
+        let paths = account_paths(&account).unwrap();
         assert_eq!(paths, [account.join(profile_name)]);
         remove(&paths[0]).unwrap();
         assert!(!account.join(profile_name).exists());
         assert!(other.join(profile_name).is_dir());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn failed_cleanup_can_only_retry_the_detached_messenger_profile() {
+        let data = tempfile::tempdir().unwrap();
+        let active = data.path().join(super::MESSENGER_PROFILES);
+        let org = uuid::Uuid::new_v4().to_string();
+        let user = uuid::Uuid::new_v4().to_string();
+        let old_profile = active.join(&org).join(&user);
+        std::fs::create_dir_all(&old_profile).unwrap();
+        std::fs::write(old_profile.join("messenger-profile-id"), b"incomplete").unwrap();
+
+        super::detach_messenger_profiles(data.path()).unwrap();
+        assert!(!active.exists());
+        assert!(super::clear_detached_messenger_profiles(data.path()).is_err());
+        std::fs::create_dir_all(&old_profile).unwrap();
+        let new_marker = old_profile.join("messenger-profile-id");
+        std::fs::write(&new_marker, b"new profile marker").unwrap();
+        assert!(super::clear_detached_messenger_profiles(data.path()).is_err());
+        assert_eq!(std::fs::read(new_marker).unwrap(), b"new profile marker");
     }
 
     #[cfg(target_os = "macos")]
