@@ -1553,7 +1553,7 @@ impl AppShell {
         &self,
         show_sidebar: bool,
         calendar_open: bool,
-        messenger_open: bool,
+        messenger_pane: Option<AnyElement>,
         quick_view_open: bool,
         calls_open: bool,
         manage_team_open: bool,
@@ -1593,13 +1593,8 @@ impl AppShell {
                         )
                     }),
             )
-            .child(match () {
-                #[cfg(any(target_os = "macos", windows))]
-                _ if messenger_open => self
-                    .messenger_preview
-                    .as_ref()
-                    .map(|preview| preview.slot().into_any_element())
-                    .unwrap_or_else(|| div().into_any_element()),
+            .child(match messenger_pane {
+                Some(pane) => pane,
                 _ if calls_open => self
                     .calls_page
                     .clone()
@@ -1696,7 +1691,7 @@ impl Render for AppShell {
         let calendar_open = calendar_tab;
         let messenger_open = messenger_tab;
         #[cfg(any(target_os = "macos", windows))]
-        {
+        let messenger_pane = {
             let profile_dir = self
                 .state
                 .read(cx)
@@ -1722,7 +1717,8 @@ impl Render for AppShell {
                     .as_ref()
                     .is_some_and(|call| call.model.local_share_source.is_some())
             });
-            let should_show = messenger_open && profile_dir.is_some() && !sharing_screen;
+            let should_show =
+                messenger_open && profile_dir.is_some() && !sharing_screen && open_dialogs == 0;
             if self
                 .messenger_preview
                 .as_ref()
@@ -1748,7 +1744,17 @@ impl Render for AppShell {
             if should_show && self.messenger_preview.is_none() {
                 self.messenger_preview = profile_dir.map(MessengerPreview::new);
             }
-        }
+            // Mounting the native slot makes it visible again, even after hide or close above.
+            messenger_open.then(|| {
+                self.messenger_preview
+                    .as_ref()
+                    .filter(|_| should_show)
+                    .map(|preview| preview.slot().into_any_element())
+                    .unwrap_or_else(|| div().into_any_element())
+            })
+        };
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let messenger_pane = None;
         let calls_open = calls_tab;
         let show_sidebar = !calendar_open && !calls_open && !messenger_open;
         let quick_view_open = chats_tab && self.state.read(cx).quick_view.is_some();
@@ -2052,7 +2058,7 @@ impl Render for AppShell {
                         self.islands(
                             show_sidebar,
                             calendar_open,
-                            messenger_open,
+                            messenger_pane,
                             quick_view_open,
                             calls_open,
                             manage_team_open,

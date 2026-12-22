@@ -11,7 +11,7 @@ Messenger is an optional tab alongside Teams. Windows already uses WebView2, but
 
 ## Decision
 
-Render the standalone Messenger site in a dedicated WebView2 environment. Store its profile under the current Rusty Teams account, organization and Teams user. Do not enable Microsoft OS single sign-on or share the Teams WebView, cookies, scripts or bridges. Allow only HTTPS navigation to the Messenger site and the Facebook hosts required by its sign-in flow. Block downloads, external app launches and pop-up windows. Close the surface while screen sharing, retaining the account-scoped profile for reopening afterwards.
+Render the standalone Messenger site in a dedicated WebView2 environment. Store its profile under the current Rusty Teams account, organization and Teams user. Do not enable Microsoft OS single sign-on or share the Teams WebView, cookies, scripts or bridges. Allow only HTTPS navigation to the Messenger site and the Facebook hosts required by its sign-in flow. Block downloads, external app launches and pop-up windows. Close the surface while screen sharing, retaining the account-scoped profile for reopening afterwards. Hide the native view while a Teams modal is open, without reloading Messenger when the modal closes.
 
 ## Consequences
 
