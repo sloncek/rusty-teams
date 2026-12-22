@@ -462,6 +462,7 @@ pub fn fetch_update(
 mod tests {
 
     use super::*;
+    use crate::updater::private_update_test_directory;
 
     /// Published asset name drops the leading `v` (`rusty-teams-0.5.0-windows-amd64.exe`).
     fn asset_name(tag: &str) -> String {
@@ -611,7 +612,7 @@ mod tests {
             binary: sign(EXECUTABLE_MAGIC),
             tag: sign(release_signature::tag_message("v0.2.0", EXECUTABLE_MAGIC).as_bytes()),
         };
-        let directory = tempfile::tempdir().unwrap();
+        let directory = private_update_test_directory();
         let paths = UpdatePaths::beside(&directory.path().join("teams"));
         stage(&paths, "v0.2.0", EXECUTABLE_MAGIC, &signatures).unwrap();
         assert_eq!(
@@ -650,7 +651,7 @@ mod tests {
 
     #[test]
     fn staging_writes_the_exe_before_the_version() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = private_update_test_directory();
         let paths = UpdatePaths::beside(&directory.path().join("teams"));
         assert!(!already_staged(&paths, "v0.2.0"));
         let signatures = UpdateSignatures {
@@ -685,7 +686,7 @@ mod tests {
     fn staging_waits_for_the_install_transaction() {
         use std::sync::mpsc::{self, RecvTimeoutError};
 
-        let directory = tempfile::tempdir().unwrap();
+        let directory = private_update_test_directory();
         let paths = UpdatePaths::beside(&directory.path().join("teams"));
         let signatures = UpdateSignatures {
             binary: "binary signature".to_owned(),
@@ -719,7 +720,7 @@ mod tests {
     fn staging_does_not_follow_existing_symlinks() {
         use std::os::unix::fs::symlink;
 
-        let directory = tempfile::tempdir().unwrap();
+        let directory = private_update_test_directory();
         let paths = UpdatePaths::beside(&directory.path().join("teams"));
         let update_directory = paths.update_exe.parent().unwrap();
         fs::create_dir_all(update_directory).unwrap();
@@ -751,7 +752,7 @@ mod tests {
     fn staging_refuses_a_symlinked_directory_or_lock() {
         use std::os::unix::fs::symlink;
 
-        let directory = tempfile::tempdir().unwrap();
+        let directory = private_update_test_directory();
         let paths = UpdatePaths::beside(&directory.path().join("teams"));
         let update_directory = paths.update_directory().unwrap();
         let sentinel_directory = directory.path().join("sentinel");
