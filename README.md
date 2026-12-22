@@ -19,7 +19,7 @@ This fork adds:
 - Security hardening for session handling, dependencies and build verification, plus tighter permissions and attribution in PR automation.
 - Apple Silicon app and DMG packaging with verification, and documentation of security and CI reviews.
 
-See [the security report](SECURITY_AUDIT_2026-12-15.md), [WebKit design](docs/decisions/0046-macos-webkit-sign-in.md) and [account design](docs/decisions/0030-accounts-run-side-by-side.md) for details. This branch incorporates upstream fixes for call audio, Bluetooth output changes, session renewal, cross-organization mentions and Chromium debugging-pipe isolation. Changes from upstream are integrated with the fork’s security and WebKit changes. This fork is independent of Microsoft and the upstream maintainers.
+See [the security report](SECURITY_AUDIT_2026-12-15.md), [WebKit design](docs/decisions/0057-macos-webkit-sign-in.md) and [account design](docs/decisions/0030-accounts-run-side-by-side.md) for details. This branch incorporates upstream fixes for call audio, Bluetooth output changes, session renewal, cross-organization mentions and Chromium debugging-pipe isolation. Changes from upstream are integrated with the fork’s security and WebKit changes. This fork is independent of Microsoft and the upstream maintainers.
 
 ## Download and install
 
@@ -46,6 +46,8 @@ Guest organizations can be switched within an account where permitted. Independe
 ## Features and limitations
 
 The client includes chats, channels, notifications, search, calendar integration and native calling. Availability depends on the account and Microsoft service behavior. Audio and video were tested on the macOS WebKit build; other platforms and organizational policies require their own validation.
+
+The upstream integration also includes camera cleanup, earlier microphone startup for unmuted meeting joins, and fixes for waking the hidden Teams view before sending pasted images. These changes still require platform-specific verification in this fork.
 
 This is an unofficial client using Teams web services. Microsoft can change those services. Do not rely on it for regulated workflows without your organization's approval.
 

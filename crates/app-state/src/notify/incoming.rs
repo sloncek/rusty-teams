@@ -200,8 +200,12 @@ pub fn build_incoming(
         _ => ChannelSignals::default(),
     };
     let chat = chat_signals(store, sidebar, &record.conversation_id, my_user_id);
+    let muted = is_muted_chat(sidebar, &record.conversation_id);
+    // A muted chat notifies for personal mentions only, not for @everyone, as in Teams (MC793965).
     let mentions_me = mentions_me(record, my_user_id)
-        || (!matches!(kind, ChatKind::Channel { .. }) && teams_core::mentions_whole_chat(record));
+        || (!muted
+            && !matches!(kind, ChatKind::Channel { .. })
+            && teams_core::mentions_whole_chat(record));
     Some(Incoming {
         conversation_id: record.conversation_id.clone(),
         message_id: record.message_id.clone(),
@@ -211,7 +215,7 @@ pub fn build_incoming(
         sender_name: record.sender_name.clone().unwrap_or_default(),
         preview: preview_of(record),
         mentions_me,
-        muted: is_muted_chat(sidebar, &record.conversation_id),
+        muted,
         signals,
         chat,
         created_at: record.created_at,
@@ -337,8 +341,12 @@ fn mentions_me(record: &MessageRecord, my_user_id: Option<&str>) -> bool {
 }
 
 pub fn preview_of(record: &MessageRecord) -> Preview {
-    if let Some(text) = teams_core::preview_text(&record.body_html) {
-        return Preview::Text(text);
+    if let Some(preview) = teams_core::preview_with_emoji(&record.body_html) {
+        return if preview.emoji.is_empty() {
+            Preview::Text(preview.text)
+        } else {
+            Preview::EmojiText(preview)
+        };
     }
     if !teams_core::images(record).is_empty() {
         return Preview::Image;
@@ -355,8 +363,10 @@ mod tests {
     use store::{
         ChannelNotificationLevel, ChannelRecord, ChatRecord, MemberRecord, SidebarTeam, TeamRecord,
     };
+    use teams_core::DesktopNotifications;
 
     use super::*;
+    use crate::notify::rules::{Decision, Environment, Settings, decide};
 
     fn sidebar() -> Sidebar {
         Sidebar {
@@ -772,6 +782,60 @@ mod tests {
     }
 
     #[test]
+    fn a_muted_chat_notifies_for_my_name_but_not_for_everyone() {
+        let store = Store::open_in_memory().unwrap();
+        let message = |mentions: &str| {
+            let mut message = record("group", "u1", Utc::now(), "hi");
+            message.mentions_json = mentions.into();
+            message
+        };
+        let plain = message("[]");
+        let everyone =
+            message(r#"[{"user_id":null,"name":"Everyone","target_id":"group","group":true}]"#);
+        let personal = message(r#"[{"user_id":"me","name":"Me"}]"#);
+        let both = message(
+            r#"[{"user_id":"me","name":"Me"},{"user_id":null,"name":"Everyone","target_id":"group","group":true}]"#,
+        );
+        let decision_with =
+            |message: &MessageRecord, sidebar: &Sidebar, desktop: DesktopNotifications| {
+                let mut incoming = build_incoming(message, &store, sidebar, Some("me")).unwrap();
+                incoming.chat.desktop = desktop;
+                decide(&Settings::default(), &incoming, Environment::default())
+            };
+        let decision = |message: &MessageRecord, sidebar: &Sidebar| {
+            decision_with(message, sidebar, DesktopNotifications::MatchAllChats)
+        };
+        let silent = Decision {
+            toast: false,
+            sound: false,
+            urgent_sound: false,
+        };
+        let audible = Decision {
+            toast: true,
+            sound: true,
+            urgent_sound: false,
+        };
+        let mut muted = sidebar();
+        muted.chats[1].muted = true;
+        assert_eq!(decision(&plain, &muted), silent);
+        assert_eq!(decision(&everyone, &muted), silent);
+        assert_eq!(decision(&personal, &muted), audible);
+        assert_eq!(decision(&both, &muted), audible);
+        assert_eq!(decision(&everyone, &sidebar()), audible);
+        // The tray mention dot follows mentions_me, so a muted @everyone must not set it.
+        let incoming = build_incoming(&everyone, &store, &muted, Some("me")).unwrap();
+        assert!(incoming.muted && !incoming.mentions_me);
+        assert_eq!(
+            decision_with(&everyone, &muted, DesktopNotifications::On),
+            silent
+        );
+        assert_eq!(
+            decision_with(&personal, &muted, DesktopNotifications::Off),
+            silent
+        );
+    }
+
+    #[test]
     fn unknown_conversation_yields_nothing() {
         let message = record("nowhere", "u1", Utc::now(), "x");
         assert!(
@@ -783,6 +847,15 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn org_emoji_reach_the_toast_with_their_picture() {
+        let body = r#"<p>ok <customemoji id="MC13" alt="ship" source="https://example.com/ship.png"></customemoji></p>"#;
+        let preview = preview_of(&record("direct", "u1", Utc::now(), body));
+        assert_eq!(preview.text(), Some("ok :ship:"));
+        assert_eq!(preview.emoji().len(), 1);
+        assert_eq!(preview.emoji()[0].url, "https://example.com/ship.png");
     }
 
     #[test]

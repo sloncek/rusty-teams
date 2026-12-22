@@ -21,6 +21,9 @@ concurrency:
 
 jobs:
   deploy:
+    # The upstream site includes the upstream maintainer's legal information and links.
+    # Keep it from being published as the fork's site without a separate adaptation.
+    if: github.repository == 'danieldaeschle/rusty-teams'
     runs-on: ubuntu-latest
     environment:
       name: github-pages

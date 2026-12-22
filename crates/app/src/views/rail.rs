@@ -1,4 +1,5 @@
 use gpui_kit::assets::IconName;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{tooltip::Tooltip, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -110,6 +111,18 @@ fn rail_items(
             badge: count_badge_for(running),
         });
     }
+    #[cfg(target_os = "macos")]
+    if option_env!("RUSTY_TEAMS_MESSENGER_PREVIEW").is_some()
+        || std::env::var_os("RUSTY_TEAMS_MESSENGER_PREVIEW").is_some()
+    {
+        items.push(RailItem {
+            tab: SidebarTab::Messenger,
+            label: "Messenger".to_owned(),
+            shortcut_label: "Open Messenger",
+            icon: IconName::MessageSquare,
+            badge: RailBadge::None,
+        });
+    }
     items
 }
 
@@ -133,6 +146,7 @@ pub struct RailView {
     activity: Entity<ActivityCenter>,
     sidebar: Entity<SidebarView>,
     runs: Option<Entity<AgentRuns>>,
+    scroll: ScrollHandle,
     _observations: Vec<Subscription>,
 }
 
@@ -206,6 +220,7 @@ impl RailView {
             activity,
             sidebar,
             runs,
+            scroll: ScrollHandle::new(),
             _observations: observations,
         }
     }
@@ -293,8 +308,11 @@ impl Render for RailView {
             .debug_selector(|| "shell/islands/rail".into())
             .w(px(RAIL_WIDTH))
             .h_full()
+            .min_h_0()
             .flex_none()
             .items_center()
+            .overflow_y_scrollbar()
+            .track_scroll(&self.scroll)
             .gap(px(2.))
             .pt(px(0.))
             .children(items.iter().map(|item| self.item(item, item.tab == active)))
@@ -403,13 +421,33 @@ mod tests {
         assert_eq!(count_badge_for(usize::MAX), RailBadge::Count(u32::MAX));
     }
 
-    #[cfg_attr(target_os = "macos", ignore = "needs Ctrl bindings")]
     #[test]
     fn every_item_shows_its_shortcut_in_the_tooltip() {
         let _guard = crate::i18n::locale_test_lock();
-        apply_locale("en");
-        let items = rail_items(0, 0, false, true, true, true, None);
-        assert_eq!(tooltip_text(&items[0]), "Activity (Ctrl+1)");
-        assert!(items.iter().all(|item| tooltip_text(item).ends_with(')')));
+        let modifier = if cfg!(target_os = "macos") {
+            "Cmd"
+        } else {
+            "Ctrl"
+        };
+        for locale in ["en", "fr"] {
+            apply_locale(locale);
+            let shift = tr("shortcuts.key.shift");
+            let items = rail_items(0, 0, false, true, true, true, Some(0));
+            let tooltips: Vec<_> = items
+                .iter()
+                .map(|item| tooltip_text(item).to_string())
+                .collect();
+            assert_eq!(
+                tooltips,
+                [
+                    format!("{} ({modifier}+1)", tr("rail.activity")),
+                    format!("{} ({modifier}+2)", tr("rail.chat")),
+                    format!("{} ({modifier}+3)", tr("rail.teams")),
+                    format!("{} ({modifier}+{shift}+4)", tr("rail.calendar")),
+                    format!("{} ({modifier}+5)", tr("rail.calls")),
+                    format!("{} ({modifier}+6)", tr("rail.agents")),
+                ]
+            );
+        }
     }
 }

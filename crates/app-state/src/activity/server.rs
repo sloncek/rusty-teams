@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use teams_core::{ActivityItem, ActivitySnapshot};
 
-use super::feed::{Actor, Entry, Feed, Kind};
+use super::feed::{Actor, CalendarActivity, Entry, Feed, Kind};
 use crate::rows::reaction_glyph;
 
 const ORG_USER_PREFIX: &str = "8:orgid:";
@@ -76,6 +76,20 @@ fn entry_of(item: &ActivityItem) -> Entry {
         link: item.tap_url.clone(),
         reply_id: channel_reply(item, kind),
         title: app_title(item),
+        // Unrecognized notifications may be localized calendar entries.
+        // Keep unknown targets inside the app until their meaning is known.
+        block_external: kind == Kind::Other
+            || (kind == Kind::App
+                && item.activity_type == "msGraph"
+                && !APP_TEMPLATES
+                    .iter()
+                    .any(|(subtype, _)| *subtype == item.activity_subtype)),
+        calendar: is_calendar_activity(item, kind).then(|| CalendarActivity {
+            start: item
+                .event_start_ms
+                .and_then(DateTime::from_timestamp_millis),
+            meeting_thread_id: item.meeting_thread_id.clone(),
+        }),
         event_range: item
             .event_start_ms
             .zip(item.event_end_ms)
@@ -86,6 +100,17 @@ fn entry_of(item: &ActivityItem) -> Entry {
                 ))
             }),
     }
+}
+
+fn is_calendar_activity(item: &ActivityItem, kind: Kind) -> bool {
+    matches!(kind, Kind::App | Kind::Other)
+        && (item
+            .source_app_name
+            .as_deref()
+            .or(item.thread_topic.as_deref())
+            .is_some_and(|name| name.eq_ignore_ascii_case("Calendar"))
+            || item.activity_type.eq_ignore_ascii_case("calendar")
+            || item.activity_type.eq_ignore_ascii_case("calendarEvent"))
 }
 
 fn app_title(item: &ActivityItem) -> Option<String> {
@@ -205,6 +230,50 @@ mod tests {
             version_ms: 1791368000000,
             ..ActivityItem::default()
         }
+    }
+
+    #[test]
+    fn calendar_notifications_use_internal_navigation_even_without_a_date() {
+        let mut calendar = item("msGraph", "eventUpdated");
+        calendar.source_app_name = Some("Calendar".into());
+        calendar.tap_url = Some("msteams:/example".into());
+        calendar.event_start_ms = Some(1793865600000);
+        let entry = entry_of(&calendar);
+        assert!(entry.calendar.as_ref().unwrap().start.is_some());
+        assert!(entry.event_range.is_none());
+        calendar.event_start_ms = None;
+        assert!(entry_of(&calendar).calendar.unwrap().start.is_none());
+        calendar.source_app_name = None;
+        calendar.thread_topic = Some("Calendar".into());
+        assert!(entry_of(&calendar).calendar.is_some());
+        calendar.thread_topic = None;
+        assert!(entry_of(&calendar).block_external);
+        calendar.activity_type = "calendarEvent".into();
+        assert!(entry_of(&calendar).calendar.is_some());
+    }
+
+    #[test]
+    fn unknown_notifications_cannot_open_external_links() {
+        let mut unknown = item("unknownActivity", "");
+        unknown.tap_url = Some("msteams:/example".into());
+        assert!(entry_of(&unknown).block_external);
+        unknown.activity_type = "msGraph".into();
+        assert!(entry_of(&unknown).block_external);
+        unknown.activity_subtype = "recapIsReadyV2".into();
+        assert!(!entry_of(&unknown).block_external);
+        unknown.activity_type = "thirdParty".into();
+        assert!(!entry_of(&unknown).block_external);
+    }
+
+    #[test]
+    fn dated_recaps_and_chat_messages_keep_their_existing_targets() {
+        let mut recap = item("msGraph", "recapIsReadyV2");
+        recap.event_start_ms = Some(1793865600000);
+        recap.event_end_ms = Some(1793869200000);
+        assert!(entry_of(&recap).calendar.is_none());
+        let mut mention = item("mention", "person");
+        mention.source_app_name = Some("Calendar".into());
+        assert!(entry_of(&mention).calendar.is_none());
     }
 
     #[test]

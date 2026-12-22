@@ -1,4 +1,5 @@
 pub(crate) mod chat_list_resize;
+mod meeting_banner;
 pub(crate) mod rail_flyout;
 mod team_keys;
 
@@ -19,9 +20,12 @@ use super::cold_start_email::ColdStartEmailPrompt;
 use super::connection_banner::render_connection_banner;
 use super::conversation::{ConversationView, hosted_conversation};
 use super::dialog_overlay::render_task_dialog;
+use super::downloads_dialog::downloads_button;
 use super::forward_dialog::{ForwardDialog, ForwardDialogEvent};
 use super::lightbox::Lightbox;
 use super::manage_team_page::ManageTeamPage;
+#[cfg(target_os = "macos")]
+use super::messenger_preview::MessengerPreview;
 use super::notice_toast::NoticeToasts;
 use super::profile_card::{ProfileCard, ProfileCardEvent};
 use super::quick_view_pane::{QuickViewEvent, QuickViewPane};
@@ -30,7 +34,7 @@ use super::shortcuts::{
     ClearChatFilters, DeclineCall, FilterMeetingChats, FilterMutedChats, FilterNonMeetingChats,
     FilterUnreadChats, FindInChat, HangUpCall, JoinMeetingFromToast, JumpToLastReadOrNewest,
     NextConversation, OpenActivity, OpenAgents, OpenCalendar, OpenCallsTab, OpenChannelsTab,
-    OpenChatFilter, OpenChatsTab, OpenLobbyList, OpenSaved, OpenSettings, PopOutSelectedChat,
+    OpenChatFilter, OpenChatsTab, OpenDiagnostics, OpenLobbyList, OpenSaved, OpenSettings, PopOutSelectedChat,
     PreviousConversation, PushToTalk, Scope, ShowShortcuts, StartAudioCall, StartVideoCall,
     ToggleCallCamera, ToggleCallHand, ToggleCallShare, ZoomIn, ZoomOut, ZoomReset, ZoomShareIn,
     ZoomShareOut, ZoomShareReset,
@@ -105,6 +109,10 @@ pub struct Startup {
 pub struct UserInputHandle(pub Arc<UserInput>);
 
 impl Global for UserInputHandle {}
+
+pub struct UserActive(pub tokio::sync::watch::Receiver<bool>);
+
+impl Global for UserActive {}
 
 pub fn install_globals(state: &Entity<AppState>, user_input: Arc<UserInput>, cx: &mut App) {
     cx.set_global(crate::app_state::AppHandle(state.clone()));
@@ -263,6 +271,7 @@ impl Global for LastViewWaits {}
 
 pub struct AppShell {
     state: Entity<AppState>,
+    meeting_banner: Entity<meeting_banner::MeetingBanner>,
     rail: Entity<RailView>,
     /// The rail opened from the menu button while a narrow window has folded it away.
     rail_flyout: bool,
@@ -271,6 +280,8 @@ pub struct AppShell {
     rail_flyout_at_press: bool,
     sidebar: Entity<SidebarView>,
     calendar: Entity<CalendarView>,
+    #[cfg(target_os = "macos")]
+    messenger_preview: Option<MessengerPreview>,
     quick_pane: Entity<QuickViewPane>,
     manage_team_page: Entity<ManageTeamPage>,
     calls_page: Entity<CallsPage>,
@@ -320,10 +331,24 @@ pub struct AppShell {
 }
 
 fn covers_conversation(tab: SidebarTab) -> bool {
-    matches!(tab, SidebarTab::Calendar | SidebarTab::Calls)
+    matches!(tab, SidebarTab::Calendar | SidebarTab::Calls) || {
+        #[cfg(target_os = "macos")]
+        {
+            tab == SidebarTab::Messenger
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
+    }
 }
 
 fn shell_event(event: &AppEvent) -> bool {
+    // Sharing starts and stops through Call events. Repaint immediately so the
+    // native Messenger view cannot remain over a Teams screen share.
+    if cfg!(target_os = "macos") && matches!(event, AppEvent::Call) {
+        return true;
+    }
     matches!(
         event,
         AppEvent::Status
@@ -349,11 +374,11 @@ fn shell_event(event: &AppEvent) -> bool {
 
 impl AppShell {
     #[cfg(test)]
-    #[cfg(test)]
     pub(crate) fn switcher_open(&self) -> bool {
         self.switcher.is_some()
     }
 
+    #[cfg(test)]
     pub(crate) fn set_update_status(&mut self, update: UpdateStatus, cx: &mut Context<Self>) {
         self.update = update;
         cx.notify();
@@ -459,15 +484,27 @@ impl AppShell {
                     ActivityPanelEvent::OpenSettings => this.state.update(cx, |state, cx| {
                         state.open_settings(SettingsSection::Notifications, cx)
                     }),
+                    ActivityPanelEvent::OpenCalendar(calendar) => {
+                        this.open_activity_calendar(calendar, cx);
+                    }
                     ActivityPanelEvent::Open {
                         conversation_id,
                         message_id,
                         link,
+                        block_external,
                     } => {
-                        if !this.open_message(conversation_id, message_id, cx)
-                            && let Some(link) = link
-                        {
-                            app_base::open_link::open_url(cx, link);
+                        if !this.open_message(conversation_id, message_id, cx) {
+                            if *block_external {
+                                this.state.update(cx, |state, cx| {
+                                    state.raise_notice(
+                                        tr("calendar.activity_unavailable"),
+                                        None,
+                                        cx,
+                                    )
+                                });
+                            } else if let Some(link) = link {
+                                app_base::open_link::open_url(cx, link);
+                            }
                         }
                     }
                 },
@@ -541,6 +578,9 @@ impl AppShell {
                     this.save_view_soon(cx);
                     this.leave_calendar_on_selection(cx);
                     this.reopen_restored_thread(window, cx);
+                }
+                if matches!(event, AppEvent::Jump) {
+                    this.leave_calendar_on_selection(cx);
                 }
                 if matches!(event, AppEvent::Forward) {
                     this.open_forward_dialog(window, cx);
@@ -630,12 +670,15 @@ impl AppShell {
             .needs_email_prompt
             .then(|| cx.new(|cx| ColdStartEmailPrompt::new(state.clone(), window, cx)));
         let mut shell = AppShell {
+            meeting_banner: cx.new(|cx| meeting_banner::MeetingBanner::new(state.clone(), cx)),
             state,
             rail,
             rail_flyout: false,
             rail_flyout_at_press: false,
             sidebar,
             calendar,
+            #[cfg(target_os = "macos")]
+            messenger_preview: None,
             quick_pane,
             manage_team_page,
             calls_page,
@@ -804,7 +847,19 @@ impl AppShell {
         }
     }
 
-    fn sync_shown(&mut self, calendar_open: bool, calls_open: bool, cx: &mut Context<Self>) {
+    fn sync_shown(
+        &mut self,
+        calendar_open: bool,
+        calls_open: bool,
+        conversation_covered: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.update(cx, |state, _| {
+            state.conversation_covered = conversation_covered
+        });
+        self.conversation.update(cx, |conversation, cx| {
+            conversation.set_covered(conversation_covered, cx)
+        });
         if self.calendar_shown != calendar_open {
             self.calendar_shown = calendar_open;
             self.calendar
@@ -826,9 +881,16 @@ impl AppShell {
         };
         self.update = UpdateStatus::Installing;
         cx.notify();
+        let open_link = self
+            .state
+            .read(cx)
+            .pending_link_to_keep()
+            .map(str::to_owned);
         cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move { updater::install_and_relaunch(&paths) })
+                .background_spawn(async move {
+                    updater::install_and_relaunch(&paths, open_link.as_deref())
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 match result {
@@ -982,6 +1044,8 @@ impl AppShell {
     }
 
     fn apply_open_target(&mut self, cx: &mut Context<Self>) {
+        self.state
+            .update(cx, |state, cx| state.open_pending_link(cx));
         let Some(target) = &self.open_target else {
             return;
         };
@@ -1050,6 +1114,31 @@ impl AppShell {
         .detach();
         self.switcher = Some(switcher);
         cx.notify();
+    }
+
+    fn open_activity_calendar(
+        &mut self,
+        activity: &crate::activity::CalendarActivity,
+        cx: &mut Context<Self>,
+    ) {
+        let state = self.state.read(cx);
+        if !state.calendar_available() {
+            self.state.update(cx, |state, cx| {
+                state.raise_notice(tr("calendar.activity_unavailable"), None, cx)
+            });
+            return;
+        }
+        if activity.start.is_none() {
+            self.state.update(cx, |state, cx| {
+                state.raise_notice(tr("calendar.activity_unavailable"), None, cx)
+            });
+            return;
+        }
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.show_calendar(cx));
+        self.state.update(cx, |state, cx| {
+            state.open_calendar_activity(activity.clone(), cx)
+        });
     }
 
     fn open_message(
@@ -1436,6 +1525,26 @@ impl AppShell {
                     }))
                     .into_any_element()
             });
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let way_home = way_home.or_else(|| {
+            let state = self.state.read(cx);
+            (stalled
+                && matches!(
+                    state.connection,
+                    crate::backend::ConnectionState::LoginRequired
+                )
+                && state.browser.is_some())
+            .then(|| {
+                super::connection_banner::banner_button("splash-sign-in", tr("auth.sign_in"))
+                    .debug_selector(|| "shell/splash-sign-in".into())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(browser) = &this.state.read(cx).browser {
+                            browser.open_login_window(true);
+                        }
+                    }))
+                    .into_any_element()
+            })
+        });
         let corners = gpui_kit::component::window_corner_radii(window, cx);
         self.splash.render(&phase, way_home, corners, cx)
     }
@@ -1444,6 +1553,7 @@ impl AppShell {
         &self,
         show_sidebar: bool,
         calendar_open: bool,
+        messenger_open: bool,
         quick_view_open: bool,
         calls_open: bool,
         manage_team_open: bool,
@@ -1484,6 +1594,12 @@ impl AppShell {
                     }),
             )
             .child(match () {
+                #[cfg(target_os = "macos")]
+                _ if messenger_open => self
+                    .messenger_preview
+                    .as_ref()
+                    .map(|preview| preview.slot().into_any_element())
+                    .unwrap_or_else(|| div().into_any_element()),
                 _ if calls_open => self
                     .calls_page
                     .clone()
@@ -1506,7 +1622,7 @@ impl AppShell {
                     .into_any_element(),
                 _ => hosted_conversation(self.conversation.clone(), cx).into_any_element(),
             });
-        if show_sidebar {
+        let islands = if show_sidebar {
             self.resizable_list(islands, rail, list_width, cx)
         } else {
             // The list went away during a drag, so no release will reach the handle.
@@ -1514,7 +1630,8 @@ impl AppShell {
                 cx.defer_in(window, |this, _, cx| this.end_list_drag(cx));
             }
             islands
-        }
+        };
+        islands.relative().children(self.rail_flyout_overlay(cx))
     }
 }
 
@@ -1569,17 +1686,76 @@ impl Render for AppShell {
         self.toasts
             .update_failed(update_failure.as_deref(), window, cx);
         let calendar_tab = self.sidebar.read(cx).tab() == SidebarTab::Calendar;
+        #[cfg(target_os = "macos")]
+        let messenger_tab = self.sidebar.read(cx).tab() == SidebarTab::Messenger;
+        #[cfg(not(target_os = "macos"))]
+        let messenger_tab = false;
         let chats_tab = self.sidebar.read(cx).tab() == SidebarTab::Chats;
         let calls_tab = self.sidebar.read(cx).tab() == SidebarTab::Calls;
         let splash = self.render_splash(window, cx);
         let calendar_open = calendar_tab;
+        let messenger_open = messenger_tab;
+        #[cfg(target_os = "macos")]
+        {
+            let profile_dir = self
+                .state
+                .read(cx)
+                .account
+                .data_local_dir()
+                .and_then(|root| {
+                    let state = self.state.read(cx);
+                    let organization = state.org()?;
+                    let id = uuid::Uuid::parse_str(&organization.id).ok()?;
+                    let person = state.directory.me.as_ref()?;
+                    let user = person.user_id.rsplit(':').next()?;
+                    let user_id = uuid::Uuid::parse_str(user).ok()?;
+                    Some(
+                        root.join("messenger-preview")
+                            .join(id.to_string())
+                            .join(user_id.to_string()),
+                    )
+                });
+            let sharing_screen = crate::loaded_orgs::call_holder(cx).is_some_and(|owner| {
+                owner
+                    .read(cx)
+                    .call
+                    .as_ref()
+                    .is_some_and(|call| call.model.local_share_source.is_some())
+            });
+            let should_show = messenger_open && profile_dir.is_some() && !sharing_screen;
+            if self.messenger_preview.as_ref().is_some_and(|preview| {
+                sharing_screen || Some(preview.profile_dir()) != profile_dir.as_deref()
+            }) {
+                if let Some(preview) = &self.messenger_preview {
+                    preview.close();
+                }
+                self.messenger_preview.take();
+            }
+            if !should_show {
+                if let Some(preview) = &self.messenger_preview {
+                    preview.hide();
+                }
+            }
+            if should_show && self.messenger_preview.is_none() {
+                self.messenger_preview = profile_dir.map(MessengerPreview::new);
+            }
+        }
         let calls_open = calls_tab;
-        let show_sidebar = !calendar_open && !calls_open;
-        self.sync_shown(calendar_open, calls_open, cx);
+        let show_sidebar = !calendar_open && !calls_open && !messenger_open;
+        let quick_view_open = chats_tab && self.state.read(cx).quick_view.is_some();
+        let manage_team_open = !calendar_tab
+            && !calls_tab
+            && !messenger_tab
+            && self.state.read(cx).manage_team.is_some();
+        self.sync_shown(
+            calendar_open,
+            calls_open,
+            calendar_open || calls_open || messenger_open || quick_view_open || manage_team_open,
+            cx,
+        );
         let show_apps = rail_folded.then(|| self.show_apps_button(cx));
+        let downloads = downloads_button(&self.state, window, cx);
         let state = self.state.read(cx);
-        let quick_view_open = chats_tab && state.quick_view.is_some();
-        let manage_team_open = !calendar_tab && !calls_tab && state.manage_team.is_some();
         let banner = state
             .connection_banner_text()
             .filter(|_| !self.splash.is_up())
@@ -1627,6 +1803,7 @@ impl Render for AppShell {
                     &self.update,
                     cx.listener(|this, _, _, cx| this.restart_into_update(cx)),
                 ),
+                Some(downloads),
                 Some(settings_more_button(&self.state)),
                 own_status_button(&self.state, state),
             ]
@@ -1683,6 +1860,9 @@ impl Render for AppShell {
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.open_settings(SettingsSection::General, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenDiagnostics, window, cx| {
+                this.open_settings(SettingsSection::Help, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ShowShortcuts, window, cx| {
                 this.toggle_shortcuts_dialog(window, cx);
@@ -1856,10 +2036,14 @@ impl Render for AppShell {
                     .size_full()
                     .child(title_bar)
                     .children(banner)
+                    .when(!self.splash.is_up(), |column| {
+                        column.child(self.meeting_banner.clone())
+                    })
                     .child(rising_in(
                         self.islands(
                             show_sidebar,
                             calendar_open,
+                            messenger_open,
                             quick_view_open,
                             calls_open,
                             manage_team_open,
@@ -1867,10 +2051,10 @@ impl Render for AppShell {
                             cx,
                         ),
                         &self.splash,
+                        window,
                         cx,
                     )),
             )
-            .children(self.rail_flyout_overlay(cx))
             .children(splash)
             .children(self.email_prompt.clone())
             .children(self.lightbox.clone())
@@ -1887,21 +2071,20 @@ impl Render for AppShell {
     }
 }
 
-fn rising_in(islands: Div, splash: &Splash, cx: &App) -> AnyElement {
-    if splash.content_rising().is_none() || cx.reduce_motion() {
+/// The content rises into place after the splash fades. The offset and the opacity are set on
+/// the islands themselves, so their element tree stays the same: an animation wrapper would give
+/// every child a new element id when the rise ends, and drop scroll offsets, open popups and
+/// selections made during it.
+fn rising_in(islands: Div, splash: &Splash, window: &mut Window, cx: &App) -> AnyElement {
+    let Some(since) = splash.content_rising().filter(|_| !cx.reduce_motion()) else {
         return islands.into_any_element();
-    }
+    };
+    window.request_animation_frame();
+    let delta = ease_out_quint()(since.as_secs_f32() / splash::CONTENT_RISE.as_secs_f32());
     islands
         .relative()
-        .with_animation(
-            "startup-content-rise",
-            Animation::new(splash::CONTENT_RISE).with_easing(ease_out_quint()),
-            |islands, delta| {
-                islands
-                    .top(px(splash::CONTENT_RISE_OFFSET * (1. - delta)))
-                    .opacity(delta)
-            },
-        )
+        .top(px(splash::CONTENT_RISE_OFFSET * (1. - delta)))
+        .opacity(delta)
         .into_any_element()
 }
 

@@ -4,7 +4,7 @@ date: 2026-12-15
 superseded-by:
 ---
 
-# ADR 0047: A Chromium sign-in browser talks DevTools over a pipe
+# ADR 0045: A Chromium sign-in browser talks DevTools over a pipe
 
 ## Context
 

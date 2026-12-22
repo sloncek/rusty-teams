@@ -1,5 +1,7 @@
 use super::*;
 
+use app_ui_kit::render::elements::emoji_text;
+
 use super::BUTTON_ICON_SCALE;
 use super::COMPOSER_ACTIONS_TAG;
 use super::COMPOSER_BOX_TAG;
@@ -42,7 +44,7 @@ use gpui_kit::component::{
     h_flex,
     input::{
         Backspace, Copy, Cut, Delete, Enter, Escape, IndentInline, MoveDown, MoveEnd, MoveHome,
-        MovePageDown, MovePageUp, MoveRight, MoveUp, OutdentInline, Redo, Textarea, Undo,
+        MoveLeft, MovePageDown, MovePageUp, MoveRight, MoveUp, OutdentInline, Redo, Textarea, Undo,
     },
     popover::Popover,
     tooltip::Tooltip,
@@ -238,7 +240,7 @@ impl Composer {
                                 .truncate()
                                 .text_size(px(12.))
                                 .text_color(theme::text_muted())
-                                .child(edit.excerpt.clone()),
+                                .child(emoji_text(edit.excerpt.clone())),
                         ),
                 )
                 .child(
@@ -290,7 +292,7 @@ impl Composer {
                                 .truncate()
                                 .text_size(px(12.))
                                 .text_color(theme::text_muted())
-                                .child(reply.excerpt.clone()),
+                                .child(emoji_text(reply.excerpt.clone())),
                         ),
                 )
                 .child(
@@ -369,7 +371,7 @@ impl Render for Composer {
                     picker.clone()
                 })
         });
-        let attach = can_attach.then(|| self.render_attach_button(cx));
+        let attach = (can_attach && !self.files_refused(cx)).then(|| self.render_attach_button(cx));
         let markdown_mode = self.app.read(cx).markdown_mode;
         let post_layout = self.post_layout();
         let format_open = (self.format_bar_open() || post_layout) && !markdown_mode;
@@ -420,12 +422,20 @@ impl Render for Composer {
             .lines()
             .iter()
             .any(|kind| matches!(kind, LineKind::Code(_)));
-        let stacked = !post_layout
-            && (below_code
-                || self
-                    .composer_bounds
-                    .get()
-                    .is_some_and(|bounds| f32::from(bounds.size.width) < STACKED_ACTIONS_WIDTH));
+        let narrow = self
+            .composer_bounds
+            .get()
+            .is_some_and(|bounds| f32::from(bounds.size.width) < STACKED_ACTIONS_WIDTH);
+        // Always decide against the inline width. A paragraph that fits only after the
+        // buttons move must not put them back on the same row in the following frame.
+        let multiline = self
+            .input
+            .read(cx)
+            .fits_single_row_with_reserved_width(self.extra_input_width.get())
+            == Some(false);
+        let right_footer = below_code || (!narrow && multiline);
+        let stacked = !post_layout && (right_footer || narrow);
+        let extra_input_width = self.extra_input_width.clone();
         let mut send = Some(send);
         let (row_actions, stacked_actions, post_footer) = if post_layout {
             (
@@ -438,6 +448,9 @@ impl Render for Composer {
         } else {
             (Some(actions.ml(px(COMPOSER_BUTTON_INSET))), None, None)
         };
+        if !stacked || !right_footer {
+            extra_input_width.set(px(0.));
+        }
         let post_header = self.render_post_header(cx);
         let composer = cx.weak_entity();
         let tokens_composer = composer.clone();
@@ -554,6 +567,8 @@ impl Render for Composer {
                 .child(notice.to_owned())
         });
         let composer_bounds = self.composer_bounds.clone();
+        let bounds_composer = cx.weak_entity();
+        let footer_composer = bounds_composer.clone();
         let single_line = {
             let state = self.input.read(cx);
             state
@@ -762,20 +777,15 @@ impl Render for Composer {
                 } else if this.popup_is_open() {
                     this.move_highlight(1, cx);
                     cx.stop_propagation();
-                } else if this.leave_quote(window, cx) {
+                } else if this.leave_quote(this.selection(cx).start, window, cx) {
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, _: &MoveRight, window, cx| {
-                if this.side_input_focused(window, cx) {
-                    return;
-                }
-                if this.link_editor.is_none()
-                    && !this.cell_has_focus(window, cx)
-                    && this.leave_quote(window, cx)
-                {
-                    cx.stop_propagation();
-                }
+                this.step_out_of_quote(false, window, cx);
+            }))
+            .capture_action(cx.listener(|this, _: &MoveLeft, window, cx| {
+                this.step_out_of_quote(true, window, cx);
             }))
             .capture_action(cx.listener(|this, action: &Enter, window, cx| {
                 if this.side_input_focused(window, cx) {
@@ -791,10 +801,10 @@ impl Render for Composer {
                 } else if this.schedule.is_some() {
                     this.activate_schedule_row(window, cx);
                     cx.stop_propagation();
-                } else if this.popup_is_open() {
+                } else if this.popup_takes_enter() {
                     this.accept_popup(window, cx);
                     cx.stop_propagation();
-                } else if this.break_line(action.shift, window, cx) {
+                } else if !action.secondary && this.break_line(action.shift, window, cx) {
                     cx.stop_propagation();
                 } else if enter_starts_line(
                     enter_behavior(
@@ -812,6 +822,9 @@ impl Render for Composer {
                         }),
                         cx,
                     );
+                } else if !action.shift && this.mention_is_pending() {
+                    // It would send the half-typed mention as plain text.
+                    cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
@@ -821,7 +834,7 @@ impl Render for Composer {
                 if this.table_key(TableKey::Next, window, cx) {
                     cx.stop_propagation();
                 } else if this.link_editor.is_some() {
-                } else if this.popup_is_open() {
+                } else if this.popup_takes_enter() {
                     this.accept_popup(window, cx);
                     cx.stop_propagation();
                 } else if this.indent(false, window, cx) {
@@ -950,12 +963,15 @@ impl Render for Composer {
                             })
                             .child(
                                 canvas(
-                                    move |bounds, window, _| {
+                                    move |bounds, window, cx| {
                                         let previous = composer_bounds.replace(Some(bounds));
                                         if previous.map(|previous| previous.size.width)
                                             != Some(bounds.size.width)
                                         {
-                                            window.refresh();
+                                            let composer = bounds_composer.clone();
+                                            window.defer(cx, move |_, cx| {
+                                                let _ = composer.update(cx, |_, cx| cx.notify());
+                                            });
                                         }
                                     },
                                     |_, _, _, _| {},
@@ -1018,13 +1034,28 @@ impl Render for Composer {
                                     .items_center()
                                     .px(px(COMPOSER_BUTTON_INSET))
                                     .pb(px(COMPOSER_BUTTON_INSET))
-                                    .when(below_code, |row| row.child(div().flex_1()))
+                                    .when(right_footer, |row| row.child(div().flex_1()))
                                     .child(actions)
-                                    .when(!below_code, |row| row.child(div().flex_1()))
-                                    .when(below_code && send.is_some(), |row| {
+                                    .when(!right_footer, |row| row.child(div().flex_1()))
+                                    .when(right_footer && send.is_some(), |row| {
                                         row.child(send_divider())
                                     })
                                     .children(send)
+                                    .when(right_footer, |row| {
+                                        row.on_children_prepainted(move |children, window, cx| {
+                                            if let [_, actions, .., send] = children.as_slice() {
+                                                let reserved = send.right() - actions.left()
+                                                    + px(COMPOSER_BUTTON_INSET);
+                                                if extra_input_width.replace(reserved) != reserved {
+                                                    let composer = footer_composer.clone();
+                                                    window.defer(cx, move |_, cx| {
+                                                        let _ = composer
+                                                            .update(cx, |_, cx| cx.notify());
+                                                    });
+                                                }
+                                            }
+                                        })
+                                    })
                             }))
                             .children(post_footer),
                     ),

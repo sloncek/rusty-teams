@@ -142,6 +142,38 @@ impl Actor {
     }
 }
 
+/// A calendar notification can point to an occurrence, even when it has no chat.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CalendarActivity {
+    pub start: Option<DateTime<Utc>>,
+    pub meeting_thread_id: Option<String>,
+}
+
+impl CalendarActivity {
+    /// Outlook's home calendar belongs to the currently active Teams account.
+    /// Require both the meeting thread and occurrence time, and reject ambiguity.
+    pub fn matching_event<'a>(
+        &self,
+        events: &'a [chatsvc::CalendarEvent],
+    ) -> Option<&'a chatsvc::CalendarEvent> {
+        let thread = self
+            .meeting_thread_id
+            .as_deref()
+            .filter(|id| !id.is_empty())?;
+        let start = self.start?;
+        let mut matches = events.iter().filter(|event| {
+            event.source == chatsvc::CalendarSource::Outlook
+                && event.account_id.as_deref().is_none_or(str::is_empty)
+                && event.calendar_id.as_deref().is_none_or(str::is_empty)
+                && event.thread_id.as_deref() == Some(thread)
+                && event.start == start
+                && !event.object_id.is_empty()
+        });
+        let event = matches.next()?;
+        matches.next().is_none().then_some(event)
+    }
+}
+
 /// One Activity row. `id` is the Teams activity message id in `48:notifications`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Entry {
@@ -163,6 +195,8 @@ pub struct Entry {
     pub reply_id: Option<String>,
     pub title: Option<String>,
     pub event_range: Option<(DateTime<Utc>, DateTime<Utc>)>,
+    pub calendar: Option<CalendarActivity>,
+    pub block_external: bool,
 }
 
 impl Entry {
@@ -270,6 +304,43 @@ mod tests {
             counts_for_bell: !read,
             ..Entry::default()
         }
+    }
+
+    #[test]
+    fn calendar_activity_matches_only_a_unique_home_occurrence() {
+        let start = at(8, 9);
+        let target = CalendarActivity {
+            start: Some(start),
+            meeting_thread_id: Some("meeting-1".into()),
+        };
+        let event = chatsvc::CalendarEvent {
+            object_id: "event-1".into(),
+            thread_id: Some("meeting-1".into()),
+            start,
+            ..Default::default()
+        };
+        assert_eq!(
+            target
+                .matching_event(std::slice::from_ref(&event))
+                .unwrap()
+                .object_id,
+            "event-1"
+        );
+        assert!(
+            target
+                .matching_event(&[event.clone(), event.clone()])
+                .is_none()
+        );
+        let mut other = event.clone();
+        other.account_id = Some("other-account".into());
+        assert!(target.matching_event(&[other]).is_none());
+        let mut occurrence = event.clone();
+        occurrence.start = at(9, 9);
+        assert!(target.matching_event(&[occurrence]).is_none());
+        let mut canceled = event;
+        canceled.cancelled = true;
+        assert!(target.matching_event(&[canceled]).unwrap().cancelled);
+        assert!(CalendarActivity::default().matching_event(&[]).is_none());
     }
 
     #[test]

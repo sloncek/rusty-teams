@@ -13,6 +13,8 @@ mod host;
 mod host_dialog;
 #[cfg(windows)]
 mod main_embed;
+#[cfg(target_os = "macos")]
+pub mod messenger_macos;
 #[cfg(any(windows, test))]
 mod park;
 #[cfg(any(windows, test))]

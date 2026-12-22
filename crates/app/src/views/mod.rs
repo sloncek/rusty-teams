@@ -34,6 +34,8 @@ pub mod call_view;
 pub mod call_view_menu;
 pub mod call_window;
 pub mod calls_page;
+#[cfg(target_os = "macos")]
+mod messenger_preview;
 pub mod card_carousel;
 pub mod card_code_block;
 pub mod card_icon;
@@ -54,6 +56,7 @@ pub mod conversation;
 pub mod create_channel_dialog;
 pub mod customize_reactions;
 pub mod dialog_overlay;
+pub mod downloads_dialog;
 pub mod emoji_popup;
 pub mod find_panel;
 pub mod format_toolbar;

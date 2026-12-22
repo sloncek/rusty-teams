@@ -415,7 +415,42 @@ impl HelpView {
     }
 
     fn help_home(&self, cx: &mut Context<Self>) -> Div {
-        let info = self.app.read(cx).client_info();
+        let state = self.app.read(cx);
+        let info = state.client_info();
+        let connection = match &state.connection {
+            crate::backend::ConnectionState::Connecting => tr("auth.banner.connecting"),
+            crate::backend::ConnectionState::Online => tr("settings.help.connection_connected"),
+            crate::backend::ConnectionState::NoBrowser => tr("auth.splash.browser_failed"),
+            crate::backend::ConnectionState::NoAppTab => tr("auth.splash.cannot_reach"),
+            crate::backend::ConnectionState::LoginRequired => tr("auth.banner.sign_in"),
+            crate::backend::ConnectionState::UnsupportedAccount => {
+                tr("auth.banner.personal_account_unsupported")
+            }
+            crate::backend::ConnectionState::Failed(_) => tr("auth.banner.offline"),
+        };
+        let live = match state.live {
+            crate::backend::LiveState::Off => tr("settings.help.live_off"),
+            crate::backend::LiveState::Connecting => tr("auth.banner.connecting"),
+            crate::backend::LiveState::Live => tr("settings.help.connection_connected"),
+            crate::backend::LiveState::Reconnecting => tr("auth.banner.reconnecting"),
+            crate::backend::LiveState::MessageLoss => tr("auth.splash.syncing"),
+            crate::backend::LiveState::Failed => tr("auth.banner.live_unavailable"),
+        };
+        let sign_in = match &state.browser_sign_in {
+            crate::browser_sign_in::BrowserSignInState::Idle => tr("settings.help.sign_in_idle"),
+            crate::browser_sign_in::BrowserSignInState::Opening => {
+                tr("auth.splash.opening_browser")
+            }
+            crate::browser_sign_in::BrowserSignInState::AwaitingSignIn => {
+                tr("auth.splash.awaiting_browser")
+            }
+            crate::browser_sign_in::BrowserSignInState::Finishing => tr("auth.splash.finishing"),
+            crate::browser_sign_in::BrowserSignInState::Failed(_) => tr("auth.banner.offline"),
+        };
+        let diagnostics_keys = crate::views::shortcuts::keys_for_label("Connection diagnostics")
+            .expect("connection diagnostics shortcut is registered");
+        let diagnostics_hint =
+            tr("settings.help.connection_diagnostics_hint").replace("%{keys}", &diagnostics_keys);
         let summary = info.markdown();
         let copy_summary = summary.clone();
         let logs_path = info.logs_root.clone();
@@ -450,6 +485,23 @@ impl HelpView {
                 },
                 div(),
             ))
+            .child(control_row(
+                tr("settings.help.teams_connection"),
+                connection,
+                div(),
+            ))
+            .child(control_row(tr("settings.help.live_updates"), live, div()))
+            .child(control_row(
+                tr("settings.help.sign_in_progress"),
+                sign_in,
+                div(),
+            ))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(theme::text_muted())
+                    .child(diagnostics_hint),
+            )
             .child({
                 let debug_on = self.app.read(cx).diagnostics_enabled();
                 let toggle_app = self.app.clone();

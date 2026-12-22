@@ -518,6 +518,9 @@ async fn serve(
                     if command.method == "Runtime.evaluate" {
                         let (safari, tab) = (safari.clone(), tab.clone());
                         tokio::spawn(async move {
+                            if !command.begin_dispatch() {
+                                return;
+                            }
                             let expression = command.params["expression"].as_str().unwrap_or_default().to_owned();
                             tokio::select! {
                                 _ = command.cancelled() => {}
@@ -526,6 +529,9 @@ async fn serve(
                                 }
                             }
                         });
+                        continue;
+                    }
+                    if !command.begin_dispatch() {
                         continue;
                     }
                     let result = translate(&safari, &tab, &mut state, &command.method, &command.params).await;

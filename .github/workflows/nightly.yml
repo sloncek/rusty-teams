@@ -18,6 +18,8 @@ concurrency:
 
 jobs:
   nightly:
+    # The fork publishes releases explicitly after platform verification.
+    if: github.repository == 'danieldaeschle/rusty-teams'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

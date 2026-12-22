@@ -202,12 +202,12 @@ pub fn current_paths() -> Option<UpdatePaths> {
         .map(|exe| UpdatePaths::beside(&exe))
 }
 
-pub fn install_and_relaunch(paths: &UpdatePaths) -> Result<(), String> {
+pub fn install_and_relaunch(paths: &UpdatePaths, open_link: Option<&str>) -> Result<(), String> {
     crate::release_signature::verify_file(&paths.update_exe)?;
     let files = RealFileSystem;
     let completed = apply_plan(&files, &swap_plan(paths))?;
     match Command::new(&paths.exe)
-        .args(crate::start_flags::current_restart_arguments())
+        .args(crate::start_flags::restart_arguments_with_link(open_link))
         .env(RELAUNCH_ENV, std::process::id().to_string())
         .spawn()
     {
@@ -401,7 +401,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_keyless_build_installs_a_locally_staged_executable() {
+    fn a_keyless_build_refuses_a_locally_staged_executable() {
         use std::os::unix::fs::PermissionsExt as _;
 
         assert!(!crate::release_signature::required());
@@ -409,15 +409,12 @@ mod tests {
         let paths = install(directory.path());
         fs::write(&paths.update_exe, "#!/bin/sh\nexit 0\n").unwrap();
         fs::set_permissions(&paths.update_exe, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(check(&paths));
-        install_and_relaunch(&paths).unwrap();
-        assert_eq!(
-            fs::read_to_string(&paths.exe).unwrap(),
-            "#!/bin/sh\nexit 0\n"
-        );
-        assert_eq!(fs::read_to_string(&paths.old_exe).unwrap(), "old");
-        assert!(!paths.update_exe.exists());
-        assert!(!paths.version_file.exists());
+        assert!(!check(&paths));
+        assert!(install_and_relaunch(&paths, None).is_err());
+        assert_eq!(fs::read_to_string(&paths.exe).unwrap(), "old");
+        assert!(!paths.old_exe.exists());
+        assert!(paths.update_exe.exists());
+        assert!(paths.version_file.exists());
     }
 
     #[test]

@@ -30,6 +30,7 @@ pub struct CalendarWeek {
     pub span: CalendarSpan,
     pub events: Vec<CalendarEvent>,
     pub loading: bool,
+    activity_target: Option<crate::activity::CalendarActivity>,
     /// Sources that failed on the last load; cleared by the next load.
     pub failures: Vec<CalendarLoadFailure>,
     /// The calendar section is on screen (drives refresh on the poll interval).
@@ -101,6 +102,7 @@ impl AppState {
     /// The user left the calendar section; stop refreshing its range.
     pub fn close_calendar(&mut self) {
         self.calendar_week.visible = false;
+        self.calendar_week.activity_target = None;
     }
 
     /// Reload the visible range after an agenda poll while the calendar is on screen.
@@ -123,6 +125,7 @@ impl AppState {
     }
 
     pub fn shift_calendar_week(&mut self, steps: i32, cx: &mut Context<Self>) {
+        self.calendar_week.activity_target = None;
         let span = self.calendar_week.span;
         let layout = self.calendar_layout();
         self.calendar_week.start = Some(span.shifted(self.calendar_start(), steps, &layout));
@@ -131,6 +134,7 @@ impl AppState {
     }
 
     pub fn calendar_to_today(&mut self, cx: &mut Context<Self>) {
+        self.calendar_week.activity_target = None;
         self.calendar_week.start = None;
         self.open_calendar(cx);
     }
@@ -189,6 +193,7 @@ impl AppState {
 
     /// Span chosen from the view menu; remembered as the last used span.
     pub fn set_calendar_span(&mut self, span: CalendarSpan, cx: &mut Context<Self>) {
+        self.calendar_week.activity_target = None;
         let today = Local::now().date_naive();
         let start = self.calendar_start();
         let anchor = if self.calendar_shows_today() {
@@ -210,9 +215,54 @@ impl AppState {
     }
 
     pub fn show_calendar_date(&mut self, date: NaiveDate, cx: &mut Context<Self>) {
+        self.calendar_week.activity_target = None;
         self.calendar_week.start = Some(self.calendar_span_start(date));
         self.request_calendar_scroll_to_now(cx);
         self.load_calendar_week(cx);
+    }
+
+    /// Cancel a pending Activity calendar navigation when another view opens.
+    pub fn drop_calendar_event_peek_target(&mut self) {
+        self.calendar_week.activity_target = None;
+    }
+
+    /// Navigate first, then resolve the occurrence after the requested range loads.
+    pub fn open_calendar_activity(
+        &mut self,
+        activity: crate::activity::CalendarActivity,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(start) = activity.start.filter(|_| self.calendar_available()) else {
+            self.raise_notice(
+                app_base::ui_locale::tr("calendar.activity_unavailable"),
+                None,
+                cx,
+            );
+            return;
+        };
+        self.show_calendar_day(start.with_timezone(&Local).date_naive(), cx);
+        self.calendar_week.activity_target = Some(activity);
+        if !self.calendar_week.loading && !self.calendar_week.pending {
+            self.finish_calendar_activity(cx);
+        }
+    }
+
+    fn finish_calendar_activity(&mut self, cx: &mut Context<Self>) {
+        let Some(activity) = self.calendar_week.activity_target.take() else {
+            return;
+        };
+        if !self.calendar_week.visible || !self.calendar_available() {
+            return;
+        }
+        if let Some(event) = activity.matching_event(&self.calendar_week.events).cloned() {
+            self.request_calendar_event_peek(event, cx);
+        } else {
+            self.raise_notice(
+                app_base::ui_locale::tr("calendar.activity_missing"),
+                None,
+                cx,
+            );
+        }
     }
 
     pub fn show_calendar_day(&mut self, date: NaiveDate, cx: &mut Context<Self>) {
@@ -424,6 +474,7 @@ impl AppState {
                 state.calendar_week.failures = failures;
                 state.calendar_week.from_cache = false;
                 state.save_calendar_cache();
+                state.finish_calendar_activity(cx);
                 // The header date changes even when the events do not.
                 state.calendar_changed(cx);
             })

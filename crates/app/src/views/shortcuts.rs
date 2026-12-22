@@ -3,6 +3,8 @@ use gpui_kit::*;
 
 use crate::i18n::tr;
 
+use crate::keyboard_layout::{self, LayoutBinding};
+
 use super::actions::{
     COMPOSER_KEY_CONTEXT as COMPOSER_CONTEXT, EditLastMessage, EditLink, InsertTableLine, NewChat,
     OpenSwitcher, PastePlainText, RemoveTableLine, ReplyToHovered, ScheduleSend, SetHeading1,
@@ -81,6 +83,7 @@ actions!(
         ZoomShareReset,
         ShowShortcuts,
         OpenSettings,
+        OpenDiagnostics,
         ZoomIn,
         ZoomOut,
         ZoomReset
@@ -128,7 +131,7 @@ pub struct Shortcut {
     pub keys: &'static str,
     pub mac_keys: Option<&'static str>,
     pub scope: Scope,
-    bind: fn(&str, Option<&str>) -> KeyBinding,
+    action: fn() -> Box<dyn Action>,
 }
 
 macro_rules! shortcut {
@@ -139,7 +142,7 @@ macro_rules! shortcut {
             keys: $keys,
             mac_keys: $mac_keys,
             scope: Scope::$scope,
-            bind: |keys, context| KeyBinding::new(keys, $action, context),
+            action: || Box::new($action),
         }
     };
 }
@@ -151,6 +154,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut!(General, OutsideTextFields, "Pop out selected chat", "ctrl-enter", Some("cmd-enter"), PopOutSelectedChat),
     shortcut!(General, GlobalOverTextFields, "Keyboard shortcuts", "ctrl-.", Some("cmd-."), ShowShortcuts),
     shortcut!(General, GlobalOverTextFields, "Settings", "ctrl-,", Some("cmd-,"), OpenSettings),
+    shortcut!(General, GlobalOverTextFields, "Connection diagnostics", "ctrl-alt-shift-d", Some("alt-cmd-shift-d"), OpenDiagnostics),
     shortcut!(General, OutsideComposer, "Zoom in", "ctrl-=", Some("cmd-="), ZoomIn),
     shortcut!(General, GlobalOverTextFields, "Zoom out", "ctrl--", Some("cmd--"), ZoomOut),
     shortcut!(General, GlobalOverTextFields, "Reset zoom level", "ctrl-0", Some("cmd-0"), ZoomReset),
@@ -240,8 +244,9 @@ impl Shortcut {
         display_keys(self.keys_for_platform())
     }
 
-    fn bindings(&self) -> Vec<KeyBinding> {
-        let contexts: &[Option<&str>] = match self.scope {
+    /// Every key and context this shortcut is bound to, in binding order.
+    fn sources(&self) -> Vec<LayoutBinding> {
+        let contexts: &[Option<&'static str>] = match self.scope {
             Scope::Global => &[None],
             Scope::OutsideComposer => &[Some(OUTSIDE_COMPOSER_CONTEXT)],
             Scope::GlobalOverTextFields => &[None, Some(TEXT_FIELD_CONTEXT)],
@@ -257,7 +262,13 @@ impl Shortcut {
         );
         keys.extend(self.mac_keys.filter(|_| cfg!(target_os = "macos")));
         keys.iter()
-            .flat_map(|keys| contexts.iter().map(|context| (self.bind)(keys, *context)))
+            .flat_map(|keys| {
+                contexts.iter().map(|context| LayoutBinding {
+                    keys,
+                    context: *context,
+                    action: self.action,
+                })
+            })
             .collect()
     }
 }
@@ -328,12 +339,12 @@ fn format_keys(keys: &str, localized: bool) -> String {
 }
 
 pub fn bind_scopes(cx: &mut App, scopes: &[Scope]) {
-    cx.bind_keys(
-        SHORTCUTS
-            .iter()
-            .filter(|shortcut| scopes.contains(&shortcut.scope))
-            .flat_map(Shortcut::bindings),
-    );
+    let sources = SHORTCUTS
+        .iter()
+        .filter(|shortcut| scopes.contains(&shortcut.scope))
+        .flat_map(Shortcut::sources)
+        .collect();
+    keyboard_layout::bind(cx, sources);
 }
 
 /// Only these keys, not every key bound to the same caret movements (Cmd+Left on
@@ -384,7 +395,7 @@ mod tests {
     }
 
     fn action_name(shortcut: &Shortcut) -> String {
-        shortcut.bindings()[0].action().name().to_owned()
+        (shortcut.action)().name().to_owned()
     }
 
     #[test]
@@ -418,6 +429,23 @@ mod tests {
             label_text("Scroll messages to the top"),
             "Aller au début de la conversation"
         );
+    }
+
+    #[gpui_kit::test]
+    fn connection_diagnostics_shortcut_is_available_over_text_fields(cx: &mut TestAppContext) {
+        registered(cx);
+        let keys = if cfg!(target_os = "macos") {
+            "alt-cmd-shift-d"
+        } else {
+            "ctrl-alt-shift-d"
+        };
+        let shortcut = SHORTCUTS
+            .iter()
+            .find(|shortcut| shortcut.label == "Connection diagnostics")
+            .expect("connection diagnostics shortcut is registered");
+        let action = Some(action_name(shortcut));
+        assert_eq!(bound_action(cx, keys, &[]), action);
+        assert_eq!(bound_action(cx, keys, &[super::TEXT_FIELD_CONTEXT]), action);
     }
 
     #[gpui_kit::test]
