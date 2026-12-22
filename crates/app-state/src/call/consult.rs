@@ -143,7 +143,12 @@ impl AppState {
             }
             other => {
                 let sharer_before = held.model.screen_sharer.clone();
+                let sharing_before = held.model.share_capture_pending_or_active();
                 held.model.apply(other);
+                if sharing_before != held.model.share_capture_pending_or_active() {
+                    cx.emit(AppEvent::Call);
+                    cx.notify();
+                }
                 if held.model.screen_sharer != sharer_before {
                     // `VideoReady` is ignored while held, so the old sharer's
                     // frame may still wait in the hub to be drained on resume.

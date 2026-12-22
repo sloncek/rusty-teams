@@ -136,6 +136,20 @@ pub fn call_holder(cx: &App) -> Option<Entity<AppState>> {
         .find(|state| state.read(cx).call.is_some())
 }
 
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) fn messenger_share_blocked(cx: &App) -> bool {
+    handle(cx).is_some_and(|orgs| {
+        orgs.read(cx).states().iter().any(|state| {
+            let state = state.read(cx);
+            state
+                .call
+                .iter()
+                .chain(&state.held_call)
+                .any(|call| call.model.share_capture_pending_or_active())
+        })
+    })
+}
+
 /// The org a quit or a sign-out asks about: the one that holds the call, else the shown one.
 pub fn call_or_shown(cx: &App) -> Option<Entity<AppState>> {
     call_holder(cx).or_else(|| Some(handle(cx)?.read(cx).shown().clone()))
@@ -463,6 +477,22 @@ impl MainRoot {
             shown: shell,
             _subscription: cx.subscribe_in(&orgs, window, Self::on_orgs_event),
         };
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            use crate::call::share_actions::BeforeShareCapture;
+
+            let weak = cx.weak_entity();
+            cx.set_global(BeforeShareCapture(std::rc::Rc::new(move |cx| {
+                let _ = weak.update(cx, |root, cx| {
+                    for (_, shell) in &root.shells {
+                        shell.update(cx, |shell, cx| {
+                            shell.suppress_messenger();
+                            cx.notify();
+                        });
+                    }
+                });
+            })));
+        }
         root.claim_close(window, cx);
         root
     }
@@ -594,6 +624,34 @@ mod tests {
             assert!(shown.read(cx).shown && !home.read(cx).shown);
             assert_eq!(cx.global::<AppHandle>().0, shown);
             assert_eq!(orgs.read(cx).states().len(), 2);
+
+            #[cfg(any(target_os = "macos", windows))]
+            {
+                assert!(!super::messenger_share_blocked(cx));
+                let (handle, _control) = calling::call_channel();
+                home.update(cx, |state, _| {
+                    let mut call = crate::call::ActiveCall::new(
+                        1,
+                        crate::call::CallModel::meeting("Standup", false),
+                        handle.commands,
+                        None,
+                        handle.video,
+                    );
+                    call.model.preparing_share = true;
+                    state.held_call = Some(call);
+                });
+                assert!(super::messenger_share_blocked(cx));
+                home.update(cx, |state, _| {
+                    state
+                        .held_call
+                        .as_mut()
+                        .unwrap()
+                        .model
+                        .apply(calling::CallUpdate::SharePreparationFailed);
+                });
+                assert!(!super::messenger_share_blocked(cx));
+                home.update(cx, |state, _| state.held_call = None);
+            }
 
             shown.update(cx, |state, cx| state.leave_guest_org(cx));
         });

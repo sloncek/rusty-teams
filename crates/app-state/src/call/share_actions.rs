@@ -4,6 +4,12 @@ use gpui_kit::*;
 use super::share_view::{SHARE_MOTION_META_KEY, SHARE_STANDOUT_META_KEY};
 use crate::app_state::{AppEvent, AppState};
 
+#[cfg(any(target_os = "macos", windows))]
+pub struct BeforeShareCapture(pub std::rc::Rc<dyn Fn(&mut App)>);
+
+#[cfg(any(target_os = "macos", windows))]
+impl Global for BeforeShareCapture {}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ZoomStep {
     In,

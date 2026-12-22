@@ -13,6 +13,10 @@ Messenger is an optional tab alongside Teams. Windows already uses WebView2, but
 
 Render the standalone Messenger site in a dedicated WebView2 environment. Store its profile under the current Rusty Teams account, organization and Teams user. Do not enable Microsoft OS single sign-on or share the Teams WebView, cookies, scripts or bridges. Allow only HTTPS navigation to the Messenger site and the Facebook hosts required by its sign-in flow. Block downloads, external app launches and pop-up windows. Close the surface while screen sharing, retaining the account-scoped profile for reopening afterwards. Hide the native view while a Teams modal is open, without reloading Messenger when the modal closes.
 
+Signing out of Rusty Teams removes the current account's Messenger profiles along with its local Teams data; profiles for other local accounts are untouched. On macOS, sign-out also asks WebKit to remove its persistent stores before deleting the profile markers.
+
+On macOS and Windows, screen capture waits for the main window to close Messenger before the capture starts. The pane stays closed while preparing or sharing; if the desktop does not acknowledge the request, capture does not start.
+
 ## Consequences
 
 Messenger keeps its own session across app restarts and account or organization changes cannot reuse another profile. The Messenger host allowlist is separate from the Microsoft allowlist and must be tested when either changes. The Messenger tab fails closed if WebView2 cannot block downloads; users must update the runtime and restart Rusty Teams. Real-account sign-in and MFA still require an authorized manual test.

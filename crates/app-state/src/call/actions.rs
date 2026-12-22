@@ -475,10 +475,13 @@ impl AppState {
         let call_id = self.call_count;
         self.call_end = None;
         self.prejoin = None;
+        #[cfg(any(target_os = "macos", windows))]
+        handle.require_share_preparation();
         let CallHandle {
             commands,
             updates,
             video,
+            ..
         } = handle;
         self.call = Some(ActiveCall::new(
             call_id,
@@ -752,6 +755,20 @@ impl AppState {
             return;
         };
         match update {
+            #[cfg(any(target_os = "macos", windows))]
+            CallUpdate::PreparingShare(ref request) => {
+                call.model.preparing_share = true;
+                if let Some(prepare) = cx
+                    .try_global::<super::share_actions::BeforeShareCapture>()
+                    .map(|prepare| prepare.0.clone())
+                {
+                    prepare(cx);
+                }
+                request.ready();
+                cx.emit(AppEvent::Call);
+                cx.notify();
+                return;
+            }
             CallUpdate::Camera(_) => self.camera_starting.set(None),
             CallUpdate::VideoReady => {
                 call.pictures.apply(&call.video, cx);

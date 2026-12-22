@@ -54,6 +54,18 @@ fn failure() -> Error {
     }
 }
 
+pub(crate) fn remove_data_store(id: Uuid) -> Result<()> {
+    let status = Command::new(std::env::current_exe().map_err(|_| failure())?)
+        .arg("--webkit-remove")
+        .arg(id.to_string())
+        .status()
+        .map_err(|_| failure())?;
+    if !status.success() {
+        return Err(failure());
+    }
+    Ok(())
+}
+
 fn profile_id(path: &Path) -> Result<Uuid> {
     std::fs::create_dir_all(path).map_err(|_| failure())?;
     let file = path.join("profile-id");
@@ -276,14 +288,7 @@ impl WebKitTransport {
                 .trim(),
         )
         .map_err(|_| failure())?;
-        let status = Command::new(std::env::current_exe().map_err(|_| failure())?)
-            .arg("--webkit-remove")
-            .arg(id.to_string())
-            .status()
-            .map_err(|_| failure())?;
-        if !status.success() {
-            return Err(failure());
-        }
+        remove_data_store(id)?;
         std::fs::remove_file(file).map_err(|_| failure())?;
         let _ = std::fs::remove_dir(path);
         Ok(())

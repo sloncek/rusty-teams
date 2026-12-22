@@ -1050,6 +1050,16 @@ impl AppShell {
         }
     }
 
+    #[cfg(any(target_os = "macos", windows))]
+    pub(crate) fn suppress_messenger(&mut self) {
+        #[cfg(target_os = "macos")]
+        self.close_messenger();
+        #[cfg(windows)]
+        if let Some(preview) = &self.messenger_preview {
+            preview.close();
+        }
+    }
+
     fn apply_open_target(&mut self, cx: &mut Context<Self>) {
         self.state
             .update(cx, |state, cx| state.open_pending_link(cx));
@@ -1712,18 +1722,12 @@ impl Render for AppShell {
                     let user = person.user_id.rsplit(':').next()?;
                     let user_id = uuid::Uuid::parse_str(user).ok()?;
                     Some(
-                        root.join("messenger-preview")
+                        root.join(crate::sign_out::MESSENGER_PROFILES)
                             .join(id.to_string())
                             .join(user_id.to_string()),
                     )
                 });
-            let sharing_screen = crate::loaded_orgs::call_holder(cx).is_some_and(|owner| {
-                owner
-                    .read(cx)
-                    .call
-                    .as_ref()
-                    .is_some_and(|call| call.model.local_share_source.is_some())
-            });
+            let sharing_screen = crate::loaded_orgs::messenger_share_blocked(cx);
             let should_show =
                 messenger_open && profile_dir.is_some() && !sharing_screen && open_dialogs == 0;
             if self
@@ -1734,11 +1738,7 @@ impl Render for AppShell {
                 self.close_messenger();
             }
             if sharing_screen {
-                if let Some(preview) = &self.messenger_preview {
-                    preview.close();
-                }
-                #[cfg(target_os = "macos")]
-                self.messenger_preview.take();
+                self.suppress_messenger();
             }
             if !should_show {
                 if let Some(preview) = &self.messenger_preview {

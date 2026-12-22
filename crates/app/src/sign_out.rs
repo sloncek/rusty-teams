@@ -20,6 +20,8 @@ use crate::app_state::AppState;
 
 /// Left in the data folder by a sign-out; the next start removes the account and then this file.
 const MARKER_FILE: &str = "sign-out-pending";
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) const MESSENGER_PROFILES: &str = "messenger-preview";
 /// Account files and folders in the data folder, besides the cache databases. Both contexts are
 /// covered: a personal sign-in keeps its images and its `account-context.json` too.
 const ACCOUNT_ENTRIES: [&str; 7] = [
@@ -229,6 +231,12 @@ fn remove_account(account: &Account, data_dir: &Path) -> Vec<String> {
             return vec![format!("WebKit profile removal failed: {error}")];
         }
     }
+    #[cfg(target_os = "macos")]
+    if let Err(error) =
+        webview::messenger_macos::remove_profiles(&data_dir.join(MESSENGER_PROFILES))
+    {
+        return vec![format!("Messenger WebKit profile removal failed: {error}")];
+    }
     remove_calendar_credentials(&account_paths(data_dir));
     // Listed after the caches were read: opening one may have left its journal files.
     let mut targets = account_paths(data_dir);
@@ -258,6 +266,10 @@ fn account_paths(data_dir: &Path) -> Vec<PathBuf> {
 }
 
 fn is_account_entry(name: &str) -> bool {
+    #[cfg(any(target_os = "macos", windows))]
+    if name == MESSENGER_PROFILES {
+        return true;
+    }
     ACCOUNT_ENTRIES.contains(&name) || cache_suffix(name).is_some()
 }
 
@@ -483,6 +495,34 @@ mod tests {
             .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, ["cache.sqlite3", "cache.sqlite3-wal", "images"]);
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn sign_out_cleans_messenger_for_only_the_current_account() {
+        let root = tempfile::tempdir().unwrap();
+        let account = root.path().join("account");
+        let other = root.path().join("other-account");
+        let profile_name = super::MESSENGER_PROFILES;
+        std::fs::create_dir_all(account.join(profile_name)).unwrap();
+        std::fs::create_dir_all(other.join(profile_name)).unwrap();
+        let paths = account_paths(&account);
+        assert_eq!(paths, [account.join(profile_name)]);
+        remove(&paths[0]).unwrap();
+        assert!(!account.join(profile_name).exists());
+        assert!(other.join(profile_name).is_dir());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn messenger_webkit_cleanup_refuses_a_link_to_another_profile_root() {
+        let root = tempfile::tempdir().unwrap();
+        let other_profile = root.path().join("other-profile");
+        let account_link = root.path().join(super::MESSENGER_PROFILES);
+        std::fs::create_dir(&other_profile).unwrap();
+        std::os::unix::fs::symlink(&other_profile, &account_link).unwrap();
+        assert!(webview::messenger_macos::remove_profiles(&account_link).is_err());
+        assert!(other_profile.is_dir());
     }
 
     #[test]

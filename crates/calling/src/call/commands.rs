@@ -5,6 +5,21 @@ use tokio::sync::Mutex;
 use super::setup::{DriveState, DriveStep};
 use super::*;
 
+async fn start_prepared_share(
+    video: &mut LocalVideo,
+    source: &ShareSource,
+    control: &mut CallControl,
+) -> Result<()> {
+    let result = match control.prepare_share().await {
+        Ok(()) => video.start_share(source),
+        Err(error) => Err(error),
+    };
+    if result.is_err() {
+        control.send(CallUpdate::SharePreparationFailed);
+    }
+    result
+}
+
 pub(super) fn tell_mixer_share(s: &mut DriveState, timeline: &Timeline) {
     tell_share_update(
         &s.remote,
@@ -751,7 +766,7 @@ pub(super) async fn on_command(
                 s.share_pending = Some(source);
                 control.send(CallUpdate::Notice(SHARE_QUEUED_NOTICE.into()));
             } else if direct && s.local_video.share_sending() {
-                match s.local_video.start_share(&source) {
+                match start_prepared_share(&mut s.local_video, &source, control).await {
                     Ok(()) => announce_share(control, &source),
                     Err(error) => control.send(CallUpdate::Notice(notice_with_detail(
                         SHARING_START_NOTICE,
@@ -782,7 +797,7 @@ pub(super) async fn on_command(
                     error,
                 )));
             } else if direct {
-                match s.local_video.start_share(&source) {
+                match start_prepared_share(&mut s.local_video, &source, control).await {
                     Ok(()) => {
                         announce_share(control, &source);
                         sync_software_audio(
@@ -875,7 +890,7 @@ pub(super) async fn on_command(
                     control.send(CallUpdate::Notice(NOT_CONNECTED_FOR_VIDEO.into()));
                 }
             } else {
-                match s.local_video.start_share(&source) {
+                match start_prepared_share(&mut s.local_video, &source, control).await {
                     Ok(()) => {
                         announce_share(control, &source);
                         tell_mixer_share(s, timeline);

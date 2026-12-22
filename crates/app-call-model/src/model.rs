@@ -312,6 +312,7 @@ pub struct CallModel {
     pub cameras: Vec<CameraDevice>,
     pub camera: DeviceChoice,
     pub share_picker: SharePicker,
+    pub preparing_share: bool,
     pub local_share_source: Option<ShareSource>,
     pub share_sources: Vec<ShareSource>,
     pub share_thumbnails: Vec<(ShareSource, Arc<gpui_kit::RenderImage>)>,
@@ -386,6 +387,7 @@ impl CallModel {
             cameras: Vec::new(),
             camera: DeviceChoice::SystemDefault,
             share_picker: SharePicker::List,
+            preparing_share: false,
             local_share_source: None,
             share_sources: Vec::new(),
             share_thumbnails: Vec::new(),
@@ -429,6 +431,10 @@ impl CallModel {
             local_detector: SpeakingDetector::default(),
             remote_detector: SpeakingDetector::default(),
         }
+    }
+
+    pub fn share_capture_pending_or_active(&self) -> bool {
+        self.preparing_share || self.local_share_source.is_some()
     }
 
     pub fn test() -> Self {
@@ -533,7 +539,10 @@ impl CallModel {
             CallUpdate::VideoReady | CallUpdate::VideoStopped(_) | CallUpdate::Notice(_) => {}
             CallUpdate::Camera(on) => self.camera_on = on,
             CallUpdate::Cameras(cameras) => self.cameras = cameras,
+            CallUpdate::PreparingShare(_) => self.preparing_share = true,
+            CallUpdate::SharePreparationFailed => self.preparing_share = false,
             CallUpdate::LocalShare(source) => {
+                self.preparing_share = false;
                 if source.is_none() {
                     self.share_sound = false;
                 }
