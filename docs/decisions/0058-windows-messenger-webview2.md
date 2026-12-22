@@ -15,7 +15,7 @@ Render the standalone Messenger site in a dedicated WebView2 environment. Store 
 
 Signing out of Rusty Teams removes the current account's Messenger profiles along with its local Teams data; profiles for other local accounts are untouched. On macOS, sign-out detaches their directory first, so retries to remove the persistent WebKit stores cannot touch a new profile.
 
-On macOS and Windows, screen capture waits for the main window to close Messenger before capture starts. On macOS, this also precedes opening the system picker, which can begin capture before delivering its selected source. The pane stays closed while preparing or sharing; if the desktop does not acknowledge the request, capture does not start.
+On macOS and Windows, screen capture waits for the main window to close Messenger before capture starts. On macOS, this also precedes opening the system picker, which can begin capture before delivering its selected source. A main window already closed into the macOS tray has no surface to close. The pane stays closed while preparing or sharing; if the desktop does not acknowledge the request, capture does not start.
 
 ## Consequences
 

@@ -39,6 +39,7 @@ common:
 notice:
   generic_detail: "Un problème est survenu : %{detail}"
   messenger_runtime_required: "Messenger n’est pas disponible. Mettez à jour le runtime WebView2 de Microsoft Edge, puis redémarrez Rusty Teams."
+  messenger_start_failed: "Impossible de démarrer Messenger."
   refused_org_no_sign_in: "%{name} demande une connexion que Rusty Teams ne peut pas encore afficher ici, votre organisation d'accueil est donc ouverte"
   refused_org: "La connexion à %{name} ne s'est pas terminée, votre organisation d'accueil est donc ouverte. Repassez sur %{name} pour réessayer."
   personal_reaction_unavailable: "Pas encore disponible sur Teams Free personnel : réaction non envoyée"

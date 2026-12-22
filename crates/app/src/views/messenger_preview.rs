@@ -8,6 +8,8 @@ use std::rc::Rc;
 use crate::i18n::tr;
 #[cfg(windows)]
 use crate::theme;
+#[cfg(windows)]
+use gpui_kit::component::{button::Button, v_flex};
 use gpui_kit::*;
 #[cfg(target_os = "macos")]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -132,9 +134,6 @@ impl MessengerPreview {
                 }
                 #[cfg(windows)]
                 {
-                    let Some(parent) = crate::notify::platform::native_handle(window) else {
-                        return;
-                    };
                     if matches!(
                         status.get(),
                         PreviewStatus::Failed | PreviewStatus::UnsupportedRuntime
@@ -145,9 +144,12 @@ impl MessengerPreview {
                     let current =
                         current.get_or_insert_with(|| MessengerView::new(profile_dir.clone()));
                     if status.get() == PreviewStatus::Idle {
-                        let Some(failure) = current.open(parent) else {
+                        let failure = crate::notify::platform::native_handle(window)
+                            .and_then(|parent| current.open(parent));
+                        let Some(failure) = failure else {
                             log::error!("Could not create the Messenger WebView2 view");
                             status.set(PreviewStatus::Failed);
+                            window.defer(cx, |window, _| window.refresh());
                             return;
                         };
                         status.set(PreviewStatus::Active);
@@ -195,26 +197,41 @@ impl MessengerPreview {
         .size_full();
         #[cfg(windows)]
         {
-            div().relative().size_full().child(content).when(
-                self.status.get() == PreviewStatus::UnsupportedRuntime,
-                |this| {
+            let failed = self.status.get() == PreviewStatus::Failed;
+            let message = match self.status.get() {
+                PreviewStatus::Failed => Some("notice.messenger_start_failed"),
+                PreviewStatus::UnsupportedRuntime => Some("notice.messenger_runtime_required"),
+                _ => None,
+            };
+            div()
+                .relative()
+                .size_full()
+                .child(content)
+                .when_some(message, |this, key| {
+                    let status = self.status.clone();
                     this.child(
-                        div()
+                        v_flex()
                             .absolute()
                             .inset_0()
-                            .flex()
                             .items_center()
                             .justify_center()
+                            .gap_3()
+                            .p_6()
                             .bg(theme::background())
-                            .child(
-                                div()
-                                    .p_6()
-                                    .text_color(theme::text())
-                                    .child(tr("notice.messenger_runtime_required")),
-                            ),
+                            .text_color(theme::text())
+                            .child(tr(key))
+                            .when(failed, |panel| {
+                                panel.child(
+                                    Button::new("retry-messenger-start")
+                                        .label(tr("common.retry"))
+                                        .on_click(move |_, window, _| {
+                                            status.set(PreviewStatus::Idle);
+                                            window.refresh();
+                                        }),
+                                )
+                            }),
                     )
-                },
-            )
+                })
         }
         #[cfg(not(windows))]
         {

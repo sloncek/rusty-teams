@@ -39,6 +39,7 @@ common:
 notice:
   generic_detail: "發生錯誤：%{detail}"
   messenger_runtime_required: "Messenger 無法使用。請更新 Microsoft Edge WebView2 Runtime，然後重新啟動 Rusty Teams。"
+  messenger_start_failed: "無法啟動 Messenger。"
   refused_org_no_sign_in: "%{name} 要求進行 Rusty Teams 目前無法顯示的登入步驟，因此維持開啟您的主要組織"
   refused_org: "未完成 %{name} 的登入，因此維持開啟您的主要組織。請再次切換至 %{name} 以重試。"
   personal_reaction_unavailable: "個人版 Teams Free 尚未支援：未傳送心情回應"

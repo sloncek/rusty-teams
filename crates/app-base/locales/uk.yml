@@ -39,6 +39,7 @@ common:
 notice:
   generic_detail: "Щось пішло не так: %{detail}"
   messenger_runtime_required: "Messenger недоступний. Оновіть Microsoft Edge WebView2 Runtime, а потім перезапустіть Rusty Teams."
+  messenger_start_failed: "Не вдалося запустити Messenger."
   refused_org_no_sign_in: "%{name} вимагає входу, який Rusty Teams поки не може тут показати, тому відкрито вашу домашню організацію"
   refused_org: "Вхід до %{name} не завершено, тому відкрито вашу домашню організацію. Перейдіть до %{name} ще раз, щоб повторити спробу."
   personal_reaction_unavailable: "Поки недоступно в особистому Teams Free: реакцію не надіслано"

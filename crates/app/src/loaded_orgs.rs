@@ -483,19 +483,28 @@ impl MainRoot {
 
             let weak = cx.weak_entity();
             cx.set_global(BeforeShareCapture(std::rc::Rc::new(move |cx| {
-                weak.update(cx, |root, cx| {
-                    for (_, shell) in &root.shells {
-                        shell.update(cx, |shell, cx| {
-                            shell.suppress_messenger();
-                            cx.notify();
-                        });
-                    }
-                })
-                .is_ok()
+                Self::prepare_messenger_for_capture(&weak, cx)
             })));
         }
         root.claim_close(window, cx);
         root
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    fn prepare_messenger_for_capture(root: &WeakEntity<Self>, cx: &mut App) -> bool {
+        let suppressed = root
+            .update(cx, |root, cx| {
+                for (_, shell) in &root.shells {
+                    shell.update(cx, |shell, cx| {
+                        shell.suppress_messenger();
+                        cx.notify();
+                    });
+                }
+            })
+            .is_ok();
+        #[cfg(target_os = "macos")]
+        let suppressed = suppressed || crate::main_window::is_hidden(cx);
+        suppressed
     }
 
     fn on_orgs_event(
@@ -581,6 +590,25 @@ mod tests {
 
     use super::{GuestSetup, install};
     use crate::app_state::{AppHandle, AppState, Mode};
+
+    #[cfg(target_os = "macos")]
+    #[gpui_kit::test]
+    fn a_missing_shell_only_allows_capture_if_the_main_window_is_known_closed(
+        cx: &mut TestAppContext,
+    ) {
+        let closed_root = gpui_kit::WeakEntity::new_invalid();
+        cx.update(|cx| {
+            assert!(!super::MainRoot::prepare_messenger_for_capture(
+                &closed_root,
+                cx
+            ));
+            let _ = crate::main_window::install(|_| None, cx);
+            assert!(super::MainRoot::prepare_messenger_for_capture(
+                &closed_root,
+                cx
+            ));
+        });
+    }
 
     fn org(id: &str, name: &str, guest: bool) -> app_base::orgs::Org {
         app_base::orgs::Org {

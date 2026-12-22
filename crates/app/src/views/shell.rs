@@ -1733,8 +1733,10 @@ impl Render for AppShell {
             let should_show =
                 messenger_open && profile_dir.is_some() && !sharing_screen && open_dialogs == 0;
             #[cfg(windows)]
-            let should_show =
-                should_show && !window.has_active_dialog(cx) && !window.has_active_sheet(cx);
+            let should_show = should_show
+                && !self.state.read(cx).status_menu_open
+                && !window.has_active_dialog(cx)
+                && !window.has_active_sheet(cx);
             if self
                 .messenger_preview
                 .as_ref()
