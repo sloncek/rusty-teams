@@ -315,7 +315,14 @@ mod platform {
     fn private_temp_directory() -> PathBuf {
         // SAFETY: getuid has no preconditions and cannot fail.
         let uid = unsafe { libc::getuid() };
-        let directory = std::env::temp_dir().join(format!("rusty-teams-{uid}"));
+        // macOS's per-user TMPDIR can leave too little room for the name in sun_path.
+        // Use the short, sticky /tmp directory, still checking ownership and mode below.
+        let root = if cfg!(target_os = "macos") {
+            PathBuf::from("/tmp")
+        } else {
+            std::env::temp_dir()
+        };
+        let directory = root.join(format!("rusty-teams-{uid}"));
         let _ = std::fs::DirBuilder::new().mode(0o700).create(&directory);
         directory
     }
