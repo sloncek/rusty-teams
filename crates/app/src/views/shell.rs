@@ -24,7 +24,7 @@ use super::downloads_dialog::downloads_button;
 use super::forward_dialog::{ForwardDialog, ForwardDialogEvent};
 use super::lightbox::Lightbox;
 use super::manage_team_page::ManageTeamPage;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 use super::messenger_preview::MessengerPreview;
 use super::notice_toast::NoticeToasts;
 use super::profile_card::{ProfileCard, ProfileCardEvent};
@@ -34,10 +34,10 @@ use super::shortcuts::{
     ClearChatFilters, DeclineCall, FilterMeetingChats, FilterMutedChats, FilterNonMeetingChats,
     FilterUnreadChats, FindInChat, HangUpCall, JoinMeetingFromToast, JumpToLastReadOrNewest,
     NextConversation, OpenActivity, OpenAgents, OpenCalendar, OpenCallsTab, OpenChannelsTab,
-    OpenChatFilter, OpenChatsTab, OpenDiagnostics, OpenLobbyList, OpenSaved, OpenSettings, PopOutSelectedChat,
-    PreviousConversation, PushToTalk, Scope, ShowShortcuts, StartAudioCall, StartVideoCall,
-    ToggleCallCamera, ToggleCallHand, ToggleCallShare, ZoomIn, ZoomOut, ZoomReset, ZoomShareIn,
-    ZoomShareOut, ZoomShareReset,
+    OpenChatFilter, OpenChatsTab, OpenDiagnostics, OpenLobbyList, OpenSaved, OpenSettings,
+    PopOutSelectedChat, PreviousConversation, PushToTalk, Scope, ShowShortcuts, StartAudioCall,
+    StartVideoCall, ToggleCallCamera, ToggleCallHand, ToggleCallShare, ZoomIn, ZoomOut, ZoomReset,
+    ZoomShareIn, ZoomShareOut, ZoomShareReset,
 };
 use super::shortcuts_dialog::{ShortcutsDialog, ShortcutsDialogEvent};
 use super::sidebar::{SidebarEvent, SidebarTab, SidebarView};
@@ -280,7 +280,7 @@ pub struct AppShell {
     rail_flyout_at_press: bool,
     sidebar: Entity<SidebarView>,
     calendar: Entity<CalendarView>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     messenger_preview: Option<MessengerPreview>,
     quick_pane: Entity<QuickViewPane>,
     manage_team_page: Entity<ManageTeamPage>,
@@ -332,11 +332,11 @@ pub struct AppShell {
 
 fn covers_conversation(tab: SidebarTab) -> bool {
     matches!(tab, SidebarTab::Calendar | SidebarTab::Calls) || {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         {
             tab == SidebarTab::Messenger
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         {
             false
         }
@@ -346,7 +346,7 @@ fn covers_conversation(tab: SidebarTab) -> bool {
 fn shell_event(event: &AppEvent) -> bool {
     // Sharing starts and stops through Call events. Repaint immediately so the
     // native Messenger view cannot remain over a Teams screen share.
-    if cfg!(target_os = "macos") && matches!(event, AppEvent::Call) {
+    if cfg!(any(target_os = "macos", windows)) && matches!(event, AppEvent::Call) {
         return true;
     }
     matches!(
@@ -677,7 +677,7 @@ impl AppShell {
             rail_flyout_at_press: false,
             sidebar,
             calendar,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             messenger_preview: None,
             quick_pane,
             manage_team_page,
@@ -1594,7 +1594,7 @@ impl AppShell {
                     }),
             )
             .child(match () {
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", windows))]
                 _ if messenger_open => self
                     .messenger_preview
                     .as_ref()
@@ -1686,16 +1686,16 @@ impl Render for AppShell {
         self.toasts
             .update_failed(update_failure.as_deref(), window, cx);
         let calendar_tab = self.sidebar.read(cx).tab() == SidebarTab::Calendar;
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         let messenger_tab = self.sidebar.read(cx).tab() == SidebarTab::Messenger;
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         let messenger_tab = false;
         let chats_tab = self.sidebar.read(cx).tab() == SidebarTab::Chats;
         let calls_tab = self.sidebar.read(cx).tab() == SidebarTab::Calls;
         let splash = self.render_splash(window, cx);
         let calendar_open = calendar_tab;
         let messenger_open = messenger_tab;
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         {
             let profile_dir = self
                 .state
@@ -1723,12 +1723,21 @@ impl Render for AppShell {
                     .is_some_and(|call| call.model.local_share_source.is_some())
             });
             let should_show = messenger_open && profile_dir.is_some() && !sharing_screen;
-            if self.messenger_preview.as_ref().is_some_and(|preview| {
-                sharing_screen || Some(preview.profile_dir()) != profile_dir.as_deref()
-            }) {
+            if self
+                .messenger_preview
+                .as_ref()
+                .is_some_and(|preview| Some(preview.profile_dir()) != profile_dir.as_deref())
+            {
                 if let Some(preview) = &self.messenger_preview {
                     preview.close();
                 }
+                self.messenger_preview.take();
+            }
+            if sharing_screen {
+                if let Some(preview) = &self.messenger_preview {
+                    preview.close();
+                }
+                #[cfg(target_os = "macos")]
                 self.messenger_preview.take();
             }
             if !should_show {

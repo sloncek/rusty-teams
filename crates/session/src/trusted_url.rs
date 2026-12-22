@@ -40,6 +40,16 @@ pub const MICROSOFT_HOSTS: [HostRule; 17] = [
     HostRule::Domain("mcas.ms"),
 ];
 
+pub const MESSENGER_HOSTS: [HostRule; 7] = [
+    HostRule::Exact("facebook.com"),
+    HostRule::Exact("www.facebook.com"),
+    HostRule::Exact("m.facebook.com"),
+    HostRule::Exact("web.facebook.com"),
+    HostRule::Exact("accountscenter.facebook.com"),
+    HostRule::Exact("messenger.com"),
+    HostRule::Exact("www.messenger.com"),
+];
+
 /// The parsed URL when `raw` is plain HTTPS to a host one of `rules` allows: no user info, no explicit port.
 /// Callers send the returned URL, never `raw`, so the host that was checked is the host that is contacted.
 pub fn trusted_https_url(raw: &str, rules: &[HostRule]) -> Option<Url> {
@@ -48,8 +58,29 @@ pub fn trusted_https_url(raw: &str, rules: &[HostRule]) -> Option<Url> {
     let plain = url.scheme() == "https"
         && url.username().is_empty()
         && url.password().is_none()
+        && !has_explicit_port(raw)
         && url.port().is_none();
     (plain && rules.iter().any(|rule| rule.allows(host))).then_some(url)
+}
+
+fn has_explicit_port(raw: &str) -> bool {
+    let Some((_, authority_and_path)) = raw.split_once("://") else {
+        return true;
+    };
+    let authority = authority_and_path
+        .split(['/', '\\', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    let host_and_port = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    if host_and_port.starts_with('[') {
+        host_and_port
+            .split_once(']')
+            .is_some_and(|(_, suffix)| suffix.starts_with(':'))
+    } else {
+        host_and_port.contains(':')
+    }
 }
 
 pub fn is_trusted_https_url(raw: &str, rules: &[HostRule]) -> bool {
@@ -146,6 +177,32 @@ mod tests {
             "https://a.teams.microsoft.com/x",
             &rules
         ));
+    }
+
+    #[test]
+    fn messenger_navigation_allows_only_the_site_and_login_hosts() {
+        for allowed in [
+            "https://www.messenger.com/",
+            "https://messenger.com/",
+            "https://www.facebook.com/login/",
+            "https://accountscenter.facebook.com/",
+            "https://www.facebook.com/path:segment",
+        ] {
+            assert!(is_trusted_https_url(allowed, &MESSENGER_HOSTS), "{allowed}");
+        }
+        for refused in [
+            "http://www.messenger.com/",
+            "https://evil.messenger.com/",
+            "https://www.facebook.com.evil.example/",
+            "https://www.facebook.com:443/",
+            "https://www.facebook.com:443\\@evil.example/",
+            "https://user@www.facebook.com/",
+        ] {
+            assert!(
+                !is_trusted_https_url(refused, &MESSENGER_HOSTS),
+                "{refused}"
+            );
+        }
     }
 
     #[test]

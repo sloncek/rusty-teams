@@ -2,6 +2,10 @@
 
 Cross-compile from WSL with `cargo-xwin`. Verified 2026-10-07 on `spikes/gpui-list` (gpui-kit 0.7.1, gpui-pre-windows 0.3.8).
 
+The Messenger tab requires a Microsoft Edge WebView2 Runtime that implements
+`ICoreWebView2_4` so the app can cancel downloads. If the interface is
+unavailable, Messenger stays disabled; update the runtime and restart the app.
+
 ## Commands
 
 | Step | Command |

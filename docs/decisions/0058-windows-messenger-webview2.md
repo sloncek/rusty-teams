@@ -1,0 +1,18 @@
+---
+status: proposed
+date: 2026-12-22
+---
+
+# 0058: Windows Messenger uses an isolated WebView2 profile
+
+## Context
+
+Messenger is an optional tab alongside Teams. Windows already uses WebView2, but the Teams sign-in profile carries Microsoft session state and must not be shared with Messenger.
+
+## Decision
+
+Render the standalone Messenger site in a dedicated WebView2 environment. Store its profile under the current Rusty Teams account, organization and Teams user. Do not enable Microsoft OS single sign-on or share the Teams WebView, cookies, scripts or bridges. Allow only HTTPS navigation to the Messenger site and the Facebook hosts required by its sign-in flow. Block downloads, external app launches and pop-up windows. Close the surface while screen sharing, retaining the account-scoped profile for reopening afterwards.
+
+## Consequences
+
+Messenger keeps its own session across app restarts and account or organization changes cannot reuse another profile. The Messenger host allowlist is separate from the Microsoft allowlist and must be tested when either changes. The Messenger tab fails closed if WebView2 cannot block downloads; users must update the runtime and restart Rusty Teams. Real-account sign-in and MFA still require an authorized manual test.

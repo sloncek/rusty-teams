@@ -38,6 +38,7 @@ common:
   unknown: Bilinmiyor
 notice:
   generic_detail: "Bir sorun oluştu: %{detail}"
+  messenger_runtime_required: "Messenger kullanılamıyor. Microsoft Edge WebView2 Runtime'ı güncelleyin ve Rusty Teams'i yeniden başlatın."
   refused_org_no_sign_in: "%{name}, Rusty Teams'in burada henüz gösteremediği bir oturum açma istiyor; bu yüzden ana kuruluşunuz açık"
   refused_org: "%{name} için oturum açma tamamlanmadı; bu yüzden ana kuruluşunuz açık. Yeniden denemek için tekrar %{name} kuruluşuna geçin."
   personal_reaction_unavailable: "Kişisel Teams Free'de henüz kullanılamıyor: tepki gönderilmedi"

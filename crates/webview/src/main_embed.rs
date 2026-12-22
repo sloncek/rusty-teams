@@ -3,12 +3,11 @@ use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::Once;
 
-use session::trusted_url::{MICROSOFT_HOSTS, is_trusted_https_url};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
-    NavigationCompletedEventHandler, NavigationStartingEventHandler,
+    DownloadStartingEventHandler, NavigationCompletedEventHandler, NavigationStartingEventHandler,
     NewWindowRequestedEventHandler, SourceChangedEventHandler, take_pwstr,
 };
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -21,7 +20,7 @@ use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HRESULT, HSTRING, Interface, PCWSTR, PWSTR, w};
 
-use crate::embed::{EmbedEvent, EmbedSpec};
+use crate::embed::{EmbedEvent, EmbedNavigationPolicy, EmbedSpec};
 use crate::geometry::{EmbedBounds, local_cutouts};
 use crate::host::environment_options;
 use crate::host_dialog::block_app_launch;
@@ -167,7 +166,18 @@ impl MainEmbed {
     }
 
     pub fn close(&self) {
+        self.restore_parent_focus();
         teardown(&self.state);
+    }
+
+    pub fn restore_parent_focus(&self) {
+        let state = self.state.borrow();
+        let focus = unsafe { GetFocus() };
+        if focus == state.container || unsafe { IsChild(state.container, focus) }.as_bool() {
+            unsafe {
+                let _ = SetFocus(HWND(state.spec.parent as *mut _));
+            }
+        }
     }
 }
 
@@ -248,7 +258,13 @@ fn attach(embed: &SharedEmbed, controller: ICoreWebView2Controller) -> windows::
             })?;
         webview.Settings()?.SetIsStatusBarEnabled(false)?;
     }
-    keep_on_microsoft_hosts(&webview)?;
+    keep_on_allowed_hosts(&webview, spec.navigation_policy)?;
+    if spec.navigation_policy == EmbedNavigationPolicy::Messenger {
+        if let Err(error) = block_downloads(&webview) {
+            let _ = events.send(EmbedEvent::UnsupportedRuntime);
+            return Err(error);
+        }
+    }
     block_app_launch(&webview)?;
     watch_source(&webview, events.clone())?;
     watch_loaded(&webview, events.clone())?;
@@ -448,21 +464,35 @@ fn watch_source(
     unsafe { webview.add_SourceChanged(&handler, &mut token) }
 }
 
-/// The embed shares the Teams profile and its single sign-on, so it may only show Microsoft pages.
-fn keep_on_microsoft_hosts(webview: &ICoreWebView2) -> windows::core::Result<()> {
-    let handler = NavigationStartingEventHandler::create(Box::new(|_, arguments| {
+fn keep_on_allowed_hosts(
+    webview: &ICoreWebView2,
+    policy: EmbedNavigationPolicy,
+) -> windows::core::Result<()> {
+    let handler = NavigationStartingEventHandler::create(Box::new(move |_, arguments| {
         let Some(arguments) = arguments else {
             return Ok(());
         };
         let mut target = PWSTR::null();
         unsafe { arguments.Uri(&mut target) }?;
-        if !is_trusted_https_url(&take_pwstr(target), &MICROSOFT_HOSTS) {
+        if !policy.allows(&take_pwstr(target)) {
             unsafe { arguments.SetCancel(true) }?;
         }
         Ok(())
     }));
     let mut token = 0;
     unsafe { webview.add_NavigationStarting(&handler, &mut token) }
+}
+
+fn block_downloads(webview: &ICoreWebView2) -> windows::core::Result<()> {
+    let webview = unsafe { webview.cast::<ICoreWebView2_4>()? };
+    let handler = DownloadStartingEventHandler::create(Box::new(|_, arguments| {
+        if let Some(arguments) = arguments {
+            unsafe { arguments.SetCancel(true) }?;
+        }
+        Ok(())
+    }));
+    let mut token = 0;
+    unsafe { webview.add_DownloadStarting(&handler, &mut token) }
 }
 
 fn watch_loaded(

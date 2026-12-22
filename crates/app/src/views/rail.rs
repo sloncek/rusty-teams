@@ -111,17 +111,20 @@ fn rail_items(
             badge: count_badge_for(running),
         });
     }
-    #[cfg(target_os = "macos")]
-    if option_env!("RUSTY_TEAMS_MESSENGER_PREVIEW").is_some()
-        || std::env::var_os("RUSTY_TEAMS_MESSENGER_PREVIEW").is_some()
+    #[cfg(any(target_os = "macos", windows))]
     {
-        items.push(RailItem {
-            tab: SidebarTab::Messenger,
-            label: "Messenger".to_owned(),
-            shortcut_label: "Open Messenger",
-            icon: IconName::MessageSquare,
-            badge: RailBadge::None,
-        });
+        let enabled = cfg!(windows)
+            || option_env!("RUSTY_TEAMS_MESSENGER_PREVIEW").is_some()
+            || std::env::var_os("RUSTY_TEAMS_MESSENGER_PREVIEW").is_some();
+        if enabled {
+            items.push(RailItem {
+                tab: SidebarTab::Messenger,
+                label: "Messenger".to_owned(),
+                shortcut_label: "Open Messenger",
+                icon: IconName::MessageSquare,
+                badge: RailBadge::None,
+            });
+        }
     }
     items
 }

@@ -38,6 +38,7 @@ common:
   unknown: "Nieznane"
 notice:
   generic_detail: "Coś poszło nie tak: %{detail}"
+  messenger_runtime_required: "Messenger jest niedostępny. Zaktualizuj Microsoft Edge WebView2 Runtime, a następnie uruchom ponownie Rusty Teams."
   refused_org_no_sign_in: "%{name} wymaga logowania, którego Rusty Teams nie umie jeszcze tu pokazać, więc otwarto Twoją organizację macierzystą"
   refused_org: "Logowanie do %{name} nie zostało dokończone, więc otwarto Twoją organizację macierzystą. Przełącz się ponownie na %{name}, aby spróbować jeszcze raz."
   personal_reaction_unavailable: "Jeszcze niedostępne w osobistym Teams Free: reakcja nie została wysłana"

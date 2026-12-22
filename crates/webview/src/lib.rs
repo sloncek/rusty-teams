@@ -2,7 +2,7 @@
 mod cdp_failure;
 #[cfg(windows)]
 mod dialog;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 mod embed;
 #[cfg(windows)]
 mod fanout;
@@ -15,6 +15,8 @@ mod host_dialog;
 mod main_embed;
 #[cfg(target_os = "macos")]
 pub mod messenger_macos;
+#[cfg(windows)]
+pub mod messenger_windows;
 #[cfg(any(windows, test))]
 mod park;
 #[cfg(any(windows, test))]
@@ -27,7 +29,7 @@ pub mod webkit;
 #[cfg(windows)]
 pub use dialog::{DialogEvent, DialogHandle, DialogMode, DialogSpec, NEW_WINDOW_KIND};
 #[cfg(windows)]
-pub use embed::{EmbedEvent, EmbedSpec};
+pub use embed::{EmbedEvent, EmbedNavigationPolicy, EmbedSpec};
 pub use geometry::{EmbedBounds, local_cutouts};
 #[cfg(windows)]
 pub use host::{HostConfig, start};
