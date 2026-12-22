@@ -10,6 +10,8 @@ use crate::i18n::tr;
 use crate::theme;
 #[cfg(windows)]
 use gpui_kit::component::{button::Button, v_flex};
+#[cfg(windows)]
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 #[cfg(target_os = "macos")]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
