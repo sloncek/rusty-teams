@@ -83,6 +83,7 @@ actions!(
         ZoomShareReset,
         ShowShortcuts,
         OpenSettings,
+        OpenDiagnostics,
         ZoomIn,
         ZoomOut,
         ZoomReset
@@ -153,6 +154,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut!(General, OutsideTextFields, "Pop out selected chat", "ctrl-enter", Some("cmd-enter"), PopOutSelectedChat),
     shortcut!(General, GlobalOverTextFields, "Keyboard shortcuts", "ctrl-.", Some("cmd-."), ShowShortcuts),
     shortcut!(General, GlobalOverTextFields, "Settings", "ctrl-,", Some("cmd-,"), OpenSettings),
+    shortcut!(General, GlobalOverTextFields, "Connection diagnostics", "ctrl-alt-shift-d", Some("alt-cmd-shift-d"), OpenDiagnostics),
     shortcut!(General, OutsideComposer, "Zoom in", "ctrl-=", Some("cmd-="), ZoomIn),
     shortcut!(General, GlobalOverTextFields, "Zoom out", "ctrl--", Some("cmd--"), ZoomOut),
     shortcut!(General, GlobalOverTextFields, "Reset zoom level", "ctrl-0", Some("cmd-0"), ZoomReset),

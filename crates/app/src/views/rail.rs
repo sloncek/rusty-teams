@@ -145,6 +145,7 @@ pub struct RailView {
     activity: Entity<ActivityCenter>,
     sidebar: Entity<SidebarView>,
     runs: Option<Entity<AgentRuns>>,
+    scroll: ScrollHandle,
     _observations: Vec<Subscription>,
 }
 
@@ -218,6 +219,7 @@ impl RailView {
             activity,
             sidebar,
             runs,
+            scroll: ScrollHandle::new(),
             _observations: observations,
         }
     }
@@ -305,8 +307,11 @@ impl Render for RailView {
             .debug_selector(|| "shell/islands/rail".into())
             .w(px(RAIL_WIDTH))
             .h_full()
+            .min_h_0()
             .flex_none()
             .items_center()
+            .overflow_y_scrollbar()
+            .track_scroll(&self.scroll)
             .gap(px(2.))
             .pt(px(0.))
             .children(items.iter().map(|item| self.item(item, item.tab == active)))

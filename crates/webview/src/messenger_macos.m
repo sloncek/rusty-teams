@@ -59,6 +59,16 @@ static BOOL messengerURLAllowed(NSURL *url) {
 }
 @end
 
+static void restoreParentFocus(RustyMessengerView *view) {
+    NSView *parent = view.parent;
+    NSResponder *responder = parent.window.firstResponder;
+    if (parent && [responder isKindOfClass:NSView.class]) {
+        NSView *focused = (NSView *)responder;
+        if (focused == view.webView || [focused isDescendantOf:view.webView])
+            [parent.window makeFirstResponder:parent];
+    }
+}
+
 void *rusty_messenger_open(void *parent_pointer, const char *profile_string) {
     if (!NSThread.isMainThread || !parent_pointer || !profile_string) return NULL;
     NSUUID *profile = [[NSUUID alloc] initWithUUIDString:[NSString stringWithUTF8String:profile_string]];
@@ -76,13 +86,16 @@ void rusty_messenger_place(void *pointer, double x, double y, double width, doub
     if (width < 0 || height < 0) return;
     CGFloat originY = parent.isFlipped ? y : NSHeight(parent.bounds) - y - height;
     view.webView.frame = NSMakeRect(x, originY, width, height);
-    view.webView.hidden = !visible || width == 0 || height == 0;
+    BOOL hidden = !visible || width == 0 || height == 0;
+    if (hidden) restoreParentFocus(view);
+    view.webView.hidden = hidden;
 }
 
 void rusty_messenger_close(void *pointer) {
     if (!pointer) return;
     RustyMessengerView *view = (__bridge_transfer RustyMessengerView *)pointer;
     void (^closeView)(void) = ^{
+        restoreParentFocus(view);
         [view.webView stopLoading];
         view.webView.navigationDelegate = nil;
         view.webView.UIDelegate = nil;

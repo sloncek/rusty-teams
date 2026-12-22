@@ -415,7 +415,32 @@ impl HelpView {
     }
 
     fn help_home(&self, cx: &mut Context<Self>) -> Div {
-        let info = self.app.read(cx).client_info();
+        let state = self.app.read(cx);
+        let info = state.client_info();
+        let connection = match &state.connection {
+            crate::backend::ConnectionState::Connecting => "Connecting to Teams",
+            crate::backend::ConnectionState::Online => "Connected",
+            crate::backend::ConnectionState::NoBrowser => "Sign-in browser unavailable",
+            crate::backend::ConnectionState::NoAppTab => "Teams page unavailable",
+            crate::backend::ConnectionState::LoginRequired => "Sign-in required",
+            crate::backend::ConnectionState::UnsupportedAccount => "Account not supported",
+            crate::backend::ConnectionState::Failed(_) => "Connection failed",
+        };
+        let live = match state.live {
+            crate::backend::LiveState::Off => "Off",
+            crate::backend::LiveState::Connecting => "Connecting",
+            crate::backend::LiveState::Live => "Connected",
+            crate::backend::LiveState::Reconnecting => "Reconnecting",
+            crate::backend::LiveState::MessageLoss => "Resynchronizing messages",
+            crate::backend::LiveState::Failed => "Unavailable",
+        };
+        let sign_in = match &state.browser_sign_in {
+            crate::browser_sign_in::BrowserSignInState::Idle => "Idle",
+            crate::browser_sign_in::BrowserSignInState::Opening => "Opening sign-in",
+            crate::browser_sign_in::BrowserSignInState::AwaitingSignIn => "Waiting for sign-in",
+            crate::browser_sign_in::BrowserSignInState::Finishing => "Finishing sign-in",
+            crate::browser_sign_in::BrowserSignInState::Failed(_) => "Sign-in failed",
+        };
         let summary = info.markdown();
         let copy_summary = summary.clone();
         let logs_path = info.logs_root.clone();
@@ -450,6 +475,9 @@ impl HelpView {
                 },
                 div(),
             ))
+            .child(control_row("Teams connection".to_owned(), connection.to_owned(), div()))
+            .child(control_row("Live updates".to_owned(), live.to_owned(), div()))
+            .child(control_row("Sign-in progress".to_owned(), sign_in.to_owned(), div()))
             .child({
                 let debug_on = self.app.read(cx).diagnostics_enabled();
                 let toggle_app = self.app.clone();

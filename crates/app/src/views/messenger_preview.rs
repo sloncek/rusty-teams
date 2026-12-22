@@ -27,6 +27,12 @@ impl MessengerPreview {
         }
     }
 
+    pub fn hide(&self) {
+        if let Some(view) = self.view.borrow().as_ref() {
+            view.place(0.0, 0.0, 0.0, 0.0, false);
+        }
+    }
+
     pub fn profile_dir(&self) -> &std::path::Path {
         &self.profile_dir
     }

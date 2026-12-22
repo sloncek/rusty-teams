@@ -34,7 +34,7 @@ use super::shortcuts::{
     ClearChatFilters, DeclineCall, FilterMeetingChats, FilterMutedChats, FilterNonMeetingChats,
     FilterUnreadChats, FindInChat, HangUpCall, JoinMeetingFromToast, JumpToLastReadOrNewest,
     NextConversation, OpenActivity, OpenAgents, OpenCalendar, OpenCallsTab, OpenChannelsTab,
-    OpenChatFilter, OpenChatsTab, OpenLobbyList, OpenSaved, OpenSettings, PopOutSelectedChat,
+    OpenChatFilter, OpenChatsTab, OpenDiagnostics, OpenLobbyList, OpenSaved, OpenSettings, PopOutSelectedChat,
     PreviousConversation, PushToTalk, Scope, ShowShortcuts, StartAudioCall, StartVideoCall,
     ToggleCallCamera, ToggleCallHand, ToggleCallShare, ZoomIn, ZoomOut, ZoomReset, ZoomShareIn,
     ZoomShareOut, ZoomShareReset,
@@ -1724,12 +1724,17 @@ impl Render for AppShell {
             });
             let should_show = messenger_open && profile_dir.is_some() && !sharing_screen;
             if self.messenger_preview.as_ref().is_some_and(|preview| {
-                !should_show || Some(preview.profile_dir()) != profile_dir.as_deref()
+                sharing_screen || Some(preview.profile_dir()) != profile_dir.as_deref()
             }) {
                 if let Some(preview) = &self.messenger_preview {
                     preview.close();
                 }
                 self.messenger_preview.take();
+            }
+            if !should_show {
+                if let Some(preview) = &self.messenger_preview {
+                    preview.hide();
+                }
             }
             if should_show && self.messenger_preview.is_none() {
                 self.messenger_preview = profile_dir.map(MessengerPreview::new);
@@ -1855,6 +1860,9 @@ impl Render for AppShell {
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.open_settings(SettingsSection::General, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenDiagnostics, window, cx| {
+                this.open_settings(SettingsSection::Help, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ShowShortcuts, window, cx| {
                 this.toggle_shortcuts_dialog(window, cx);
