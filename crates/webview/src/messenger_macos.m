@@ -32,7 +32,7 @@ static BOOL messengerURLAllowed(NSURL *url) {
         _webView.hidden = YES;
         [parent addSubview:_webView];
         [_webView loadRequest:[NSURLRequest requestWithURL:
-            [NSURL URLWithString:@"https://www.facebook.com/messages/"]]];
+            [NSURL URLWithString:@"https://www.messenger.com/"]]];
     }
     return self;
 }
