@@ -1043,6 +1043,13 @@ impl AppShell {
         window.focus(&self.focus_handle, cx);
     }
 
+    #[cfg(any(target_os = "macos", windows))]
+    pub(crate) fn close_messenger(&mut self) {
+        if let Some(preview) = self.messenger_preview.take() {
+            preview.close();
+        }
+    }
+
     fn apply_open_target(&mut self, cx: &mut Context<Self>) {
         self.state
             .update(cx, |state, cx| state.open_pending_link(cx));
@@ -1724,10 +1731,7 @@ impl Render for AppShell {
                 .as_ref()
                 .is_some_and(|preview| Some(preview.profile_dir()) != profile_dir.as_deref())
             {
-                if let Some(preview) = &self.messenger_preview {
-                    preview.close();
-                }
-                self.messenger_preview.take();
+                self.close_messenger();
             }
             if sharing_screen {
                 if let Some(preview) = &self.messenger_preview {
