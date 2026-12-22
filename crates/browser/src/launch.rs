@@ -731,9 +731,9 @@ fn firefox_holder_still_serving(platform: Platform, pid: &str) -> bool {
         return false;
     };
     listening(port)
-        && !matches!(
+        && matches!(
             crate::process::pid_listens_on(platform, pid, port),
-            Some(false)
+            Some(true)
         )
 }
 
