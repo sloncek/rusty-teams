@@ -12,7 +12,7 @@ unavailable, Messenger stays disabled; update the runtime and restart the app.
 |---|---|
 | Build spike | `scripts/build-windows.sh` |
 | Build app | `scripts/build-windows.sh crates/app teams` (arg 2 = binary name) |
-| Deploy app | `scripts/deploy-windows.sh`: copies the exe to `%LOCALAPPDATA%\Programs\ms-teams-linux\update\`. The running app swaps itself when idle, or on click in the status bar. Refuses an exe whose build stamp is not the checkout's HEAD (stale build in a shared `CARGO_TARGET_DIR`) |
+| Try a local build | Run the built `teams.exe` directly. The release updater accepts only newer tagged binaries with both release signatures, not local builds staged by `scripts/deploy-windows.sh`. |
 | Output | `<crate>/target/x86_64-pc-windows-msvc/release/<name>.exe` (`CARGO_TARGET_DIR` overrides, default `<crate>/target`) |
 | Copy to Windows | `cp <exe> /mnt/c/Users/$USER/Desktop/` (never run from `\\wsl.localhost`) |
 | Run | double-click, or `cmd.exe /c start "" C:\path\app.exe` |

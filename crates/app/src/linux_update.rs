@@ -120,23 +120,6 @@ fn decline(tag: &str, cx: &mut App) {
     }
 }
 
-/// A newer release a previous run downloaded but did not install ("Later").
-fn staged_update(running_tag: &str) -> Option<String> {
-    let paths = updater::current_paths()?;
-    if !updater::check(&paths) {
-        return None;
-    }
-    let tag = std::fs::read_to_string(&paths.version_file).ok()?;
-    let tag = tag.trim();
-    if release_feed::is_newer(tag, running_tag) {
-        return Some(tag.to_owned());
-    }
-    // Same or older than this build, e.g. after installing a release by hand.
-    let _ = std::fs::remove_file(&paths.version_file);
-    let _ = std::fs::remove_file(&paths.update_exe);
-    None
-}
-
 fn args(name: &str, value: impl Into<String>) -> HashMap<String, String> {
     HashMap::from([(name.to_owned(), value.into())])
 }
@@ -166,8 +149,9 @@ pub fn start(cx: &mut App) {
         return;
     }
     ensure_state(cx);
-    if let Some(running_tag) = installed_release()
-        && let Some(tag) = staged_update(running_tag)
+    if installed_release().is_some()
+        && let Some(paths) = updater::current_paths()
+        && let Some(tag) = updater::ready_version(&paths)
     {
         set_stage(Stage::Ready(tag), cx);
         show_when_window_is_open(cx);

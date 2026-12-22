@@ -53,14 +53,6 @@ pub fn is_idle(inputs: IdleInputs) -> bool {
     !inputs.window_active && inputs.composer_empty && !inputs.send_in_flight && !inputs.in_call
 }
 
-pub fn update_is_ready(running: &str, published: Option<&str>, update_exe_exists: bool) -> bool {
-    update_exe_exists
-        && published.is_some_and(|version| {
-            let version = version.trim();
-            !version.is_empty() && version != running
-        })
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdatePaths {
     pub exe: PathBuf,
@@ -186,16 +178,24 @@ pub fn updates_disabled() -> bool {
     std::env::var_os(DISABLE_VARIABLE).is_some_and(|value| !value.is_empty() && value != "0")
 }
 
-pub fn check(paths: &UpdatePaths) -> bool {
+pub fn ready_version(paths: &UpdatePaths) -> Option<String> {
+    verified_update(paths).ok()
+}
+
+fn verified_update(paths: &UpdatePaths) -> Result<String, String> {
     if updates_disabled() {
-        return false;
+        return Err("updates are disabled".to_owned());
     }
-    let published = std::fs::read_to_string(&paths.version_file).ok();
-    update_is_ready(
-        running_version(),
-        published.as_deref(),
-        paths.update_exe.exists(),
-    ) && crate::release_signature::verify_file(&paths.update_exe).is_ok()
+    let running = crate::version::release_tag()
+        .ok_or_else(|| "this build has no release tag; install the release manually".to_owned())?;
+    let published = std::fs::read_to_string(&paths.version_file)
+        .map_err(|error| format!("read staged update version: {error}"))?;
+    let tag = published.trim();
+    if !crate::release_feed::can_install_tag(tag, running) {
+        return Err("staged update is not a newer release on this channel".to_owned());
+    }
+    crate::release_signature::verify_file(&paths.update_exe, tag)?;
+    Ok(tag.to_owned())
 }
 
 pub fn current_paths() -> Option<UpdatePaths> {
@@ -205,7 +205,7 @@ pub fn current_paths() -> Option<UpdatePaths> {
 }
 
 pub fn install_and_relaunch(paths: &UpdatePaths, open_link: Option<&str>) -> Result<(), String> {
-    crate::release_signature::verify_file(&paths.update_exe)?;
+    verified_update(paths)?;
     let files = RealFileSystem;
     let completed = apply_plan(&files, &swap_plan(paths))?;
     match Command::new(&paths.exe)
@@ -362,12 +362,15 @@ mod tests {
     }
 
     #[test]
-    fn update_needs_a_different_version_and_an_exe() {
-        assert!(update_is_ready("a-1", Some("b-2\n"), true));
-        assert!(!update_is_ready("a-1", Some("a-1\n"), true));
-        assert!(!update_is_ready("a-1", Some("b-2"), false));
-        assert!(!update_is_ready("a-1", None, true));
-        assert!(!update_is_ready("a-1", Some("  \n"), true));
+    fn a_staged_update_must_be_newer_and_on_the_release_channel() {
+        use crate::release_feed::can_install_tag;
+
+        assert!(can_install_tag("v1.2.1\n", "v1.2.0"));
+        assert!(can_install_tag("v1.2.1-rc.2", "v1.2.1-rc.1"));
+        assert!(!can_install_tag("v1.2.0", "v1.2.0"));
+        assert!(!can_install_tag("v1.1.1", "v1.2.0"));
+        assert!(!can_install_tag("v1.2.1-rc.1", "v1.2.0"));
+        assert!(!can_install_tag("not a release", "v1.2.0"));
     }
 
     #[test]
@@ -411,7 +414,7 @@ mod tests {
         let paths = install(directory.path());
         fs::write(&paths.update_exe, "#!/bin/sh\nexit 0\n").unwrap();
         fs::set_permissions(&paths.update_exe, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(!check(&paths));
+        assert!(ready_version(&paths).is_none());
         assert!(install_and_relaunch(&paths, None).is_err());
         assert_eq!(fs::read_to_string(&paths.exe).unwrap(), "old");
         assert!(!paths.old_exe.exists());

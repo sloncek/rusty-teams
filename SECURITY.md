@@ -39,4 +39,4 @@ sha256sum -c SHA256SUMS --ignore-missing
 
 Releases up to 0.10.1 have neither.
 
-A stable fork release also signs the Windows and Linux update binaries. The `.sig` file verifies the binary and the `.tag.sig` file binds it to the release tag. Builds without a verification key cannot self-update; install a signed release manually to start receiving automatic updates.
+A stable fork release also signs the Windows and Linux update binaries. The `.sig` file verifies the binary and the `.tag.sig` file binds it to the release tag. The updater checks both again before installation and rejects older releases. Previously staged files without a version signature must be downloaded again. Builds without a verification key cannot self-update; install a signed release manually to start receiving automatic updates.

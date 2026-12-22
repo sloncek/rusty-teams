@@ -40,8 +40,16 @@ fn decode_public_key(encoded: &str) -> Result<[u8; PUBLIC_KEY_BYTES], String> {
 }
 
 pub fn signature_path(file: &Path) -> PathBuf {
+    sidecar_path(file, SIGNATURE_SUFFIX)
+}
+
+pub fn tag_signature_path(file: &Path) -> PathBuf {
+    sidecar_path(file, TAG_SIGNATURE_SUFFIX)
+}
+
+fn sidecar_path(file: &Path, suffix: &str) -> PathBuf {
     let mut name = file.file_name().unwrap_or_default().to_owned();
-    name.push(SIGNATURE_SUFFIX);
+    name.push(suffix);
     file.with_file_name(name)
 }
 
@@ -73,7 +81,7 @@ fn verify_with(key: &[u8], bytes: &[u8], signature: &str) -> Result<(), String> 
 }
 
 // Keep this message identical to the one signed by .github/workflows/build.yml.
-fn tag_message(tag: &str, bytes: &[u8]) -> String {
+pub(crate) fn tag_message(tag: &str, bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
 
     format!(
@@ -87,22 +95,27 @@ pub fn verify_tag(tag: &str, bytes: &[u8], signature: &str) -> Result<(), String
         .map_err(|_| "update signature does not match its version".to_owned())
 }
 
-/// Staged executables require a configured verification key, including on startup.
-pub fn verify_file(file: &Path) -> Result<(), String> {
+/// Staged executables must still match both signatures, including on startup.
+pub fn verify_file(file: &Path, tag: &str) -> Result<(), String> {
     match PUBLIC_KEYS.get() {
-        Some(keys) => verify_file_with_keys(file, keys),
+        Some(keys) => verify_file_with_keys(file, tag, keys),
         None => Err("this build has no release verification key".to_owned()),
     }
 }
 
 pub(crate) fn verify_file_with_keys(
     file: &Path,
+    tag: &str,
     keys: &[[u8; PUBLIC_KEY_BYTES]],
 ) -> Result<(), String> {
     let signature = std::fs::read_to_string(signature_path(file))
-        .map_err(|_| "staged update has no signature".to_owned())?;
+        .map_err(|error| format!("read staged update signature: {error}"))?;
+    let tag_signature = std::fs::read_to_string(tag_signature_path(file))
+        .map_err(|error| format!("read staged update version signature: {error}"))?;
     let bytes = std::fs::read(file).map_err(|error| error.to_string())?;
-    verify_with_any(keys, &bytes, &signature)
+    verify_with_any(keys, &bytes, &signature)?;
+    verify_with_any(keys, tag_message(tag, &bytes).as_bytes(), &tag_signature)
+        .map_err(|_| "staged update signature does not match its version".to_owned())
 }
 
 #[cfg(test)]
@@ -125,10 +138,10 @@ mod tests {
         let file = directory.path().join("teams");
         std::fs::write(&file, b"MZ release").unwrap();
         std::fs::write(signature_path(&file), "").unwrap();
-        assert!(verify_file(&file).is_err());
-        assert!(verify_file_with_keys(&file, &[[1; 32]]).is_err());
+        assert!(verify_file(&file, "v1.2.0").is_err());
+        assert!(verify_file_with_keys(&file, "v1.2.0", &[[1; 32]]).is_err());
         std::fs::remove_file(signature_path(&file)).unwrap();
-        assert!(verify_file_with_keys(&file, &[[1; 32]]).is_err());
+        assert!(verify_file_with_keys(&file, "v1.2.0", &[[1; 32]]).is_err());
         assert!(!crate::updater::self_update_allowed());
     }
 

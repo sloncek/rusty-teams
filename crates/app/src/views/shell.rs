@@ -821,7 +821,7 @@ impl AppShell {
             return;
         };
         if self.update == UpdateStatus::UpToDate {
-            if !updater::check(&paths) {
+            if updater::ready_version(&paths).is_none() {
                 return;
             }
             self.update = UpdateStatus::Ready;
