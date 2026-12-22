@@ -488,7 +488,7 @@ mod tests {
 
     #[test]
     fn second_claim_forwards_and_stale_socket_is_reclaimed() {
-        let name = format!("rusty-teams-test-{}", std::process::id());
+        let name = format!("rusty-teams-test-{:027}", std::process::id());
         assert_eq!(
             claim(&name, false, "join https://example/meet"),
             Claim::Primary
