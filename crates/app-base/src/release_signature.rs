@@ -6,6 +6,7 @@ use base64::engine::general_purpose::STANDARD;
 use ring::signature::{ED25519, UnparsedPublicKey};
 
 pub const SIGNATURE_SUFFIX: &str = ".sig";
+pub const TAG_SIGNATURE_SUFFIX: &str = ".tag.sig";
 const PUBLIC_KEY_BYTES: usize = 32;
 
 static PUBLIC_KEYS: OnceLock<Vec<[u8; PUBLIC_KEY_BYTES]>> = OnceLock::new();
@@ -71,6 +72,21 @@ fn verify_with(key: &[u8], bytes: &[u8], signature: &str) -> Result<(), String> 
         .map_err(|_| "update signature does not match".to_owned())
 }
 
+// Keep this message identical to the one signed by .github/workflows/build.yml.
+fn tag_message(tag: &str, bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+
+    format!(
+        "rusty-teams update {tag} sha256:{:x}\n",
+        Sha256::digest(bytes)
+    )
+}
+
+pub fn verify_tag(tag: &str, bytes: &[u8], signature: &str) -> Result<(), String> {
+    verify(tag_message(tag, bytes).as_bytes(), signature)
+        .map_err(|_| "update signature does not match its version".to_owned())
+}
+
 /// Staged executables require a configured verification key, including on startup.
 pub fn verify_file(file: &Path) -> Result<(), String> {
     match PUBLIC_KEYS.get() {
@@ -126,6 +142,32 @@ mod tests {
         assert!(verify_with(key, b"MZ release", "not base64!").is_err());
         let other = key_pair();
         assert!(verify_with(other.public_key().as_ref(), b"MZ release", &signature).is_err());
+    }
+
+    #[test]
+    fn the_version_signature_matches_only_its_release() {
+        let pair = key_pair();
+        let input = b"MZ release";
+        let signed_tag = "v1.2.0";
+        let signature = STANDARD.encode(
+            pair.sign(tag_message(signed_tag, input).as_bytes())
+                .as_ref(),
+        );
+        let key = pair.public_key().as_ref();
+        assert!(verify_with(key, tag_message(signed_tag, input).as_bytes(), &signature).is_ok());
+        assert!(verify_with(key, tag_message("v1.2.1", input).as_bytes(), &signature).is_err());
+        assert!(
+            verify_with(
+                key,
+                tag_message(signed_tag, b"MZ updated").as_bytes(),
+                &signature
+            )
+            .is_err()
+        );
+        assert_eq!(
+            tag_message(signed_tag, b""),
+            "rusty-teams update v1.2.0 sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n"
+        );
     }
 
     #[test]
