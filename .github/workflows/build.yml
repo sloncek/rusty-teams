@@ -231,6 +231,8 @@ jobs:
       # scripts/build-macos.sh builds the aarch64-apple-darwin binary and wraps
       # it in a .app with the icon (README "Quick start"); it needs Xcode CLT only.
       - name: Build
+        env:
+          RUSTY_TEAMS_MESSENGER_PREVIEW: "1"
         run: scripts/build-macos.sh crates/app teams
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
