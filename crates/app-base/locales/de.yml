@@ -91,6 +91,13 @@ settings:
     platform: Plattform
     locale: Sprache und Zeitzone
     signed_in: Angemeldet
+    teams_connection: Teams-Verbindung
+    live_updates: Live-Updates
+    sign_in_progress: Anmeldestatus
+    connection_connected: Verbunden
+    live_off: Aus
+    sign_in_idle: Inaktiv
+    connection_diagnostics_hint: "Wenn Teams dauerhaft eine Verbindung herstellt, vergleiche diese drei Status. Sie beschreiben Teams; Messenger verwendet eine eigene Sitzung. Mit %{keys} öffnest du diese Diagnose."
     "yes": Ja
     "no": Nein
     debug_logging: Debug-Protokollierung
@@ -1434,6 +1441,7 @@ shortcuts:
     bold: "Fett"
     code: "Code"
     code_block: "Codeblock"
+    connection_diagnostics: "Verbindungsdiagnose"
     decline_call: "Anruf ablehnen"
     delete_column_row_or_table: "Spalte, Zeile oder Tabelle löschen"
     edit_last_message: "Letzte Nachricht bearbeiten"

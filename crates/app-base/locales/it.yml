@@ -91,6 +91,13 @@ settings:
     platform: Piattaforma
     locale: Lingua e fuso orario
     signed_in: Accesso eseguito
+    teams_connection: Connessione a Teams
+    live_updates: Aggiornamenti in tempo reale
+    sign_in_progress: Stato di accesso
+    connection_connected: Connesso
+    live_off: Disattivato
+    sign_in_idle: Inattivo
+    connection_diagnostics_hint: "Se Teams resta in connessione, confronta questi tre stati. Riguardano Teams; Messenger usa una sessione separata. Premi %{keys} per aprire la diagnostica."
     "yes": Sì
     "no": "No"
     debug_logging: Log di debug
@@ -1434,6 +1441,7 @@ shortcuts:
     bold: Grassetto
     code: Codice
     code_block: Blocco di codice
+    connection_diagnostics: "Diagnostica connessione"
     decline_call: Rifiuta chiamata
     delete_column_row_or_table: "Elimina colonna, riga o tabella"
     edit_last_message: Modifica ultimo messaggio

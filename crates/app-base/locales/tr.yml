@@ -91,6 +91,13 @@ settings:
     platform: Platform
     locale: Dil ve saat dilimi
     signed_in: Oturum açık
+    teams_connection: Teams bağlantısı
+    live_updates: Canlı güncellemeler
+    sign_in_progress: Oturum açma ilerlemesi
+    connection_connected: Bağlandı
+    live_off: Kapalı
+    sign_in_idle: Boşta
+    connection_diagnostics_hint: "Teams Bağlanılıyor durumunda kalırsa bu üç durumu karşılaştırın. Bunlar Teams'i açıklar; Messenger ayrı bir oturum kullanır. Tanılamayı açmak için %{keys} tuşlarına basın."
     "yes": Evet
     "no": Hayır
     debug_logging: Hata ayıklama günlüğü
@@ -1434,6 +1441,7 @@ shortcuts:
     bold: Kalın
     code: Kod
     code_block: Kod bloğu
+    connection_diagnostics: "Bağlantı tanılaması"
     decline_call: Aramayı reddet
     delete_column_row_or_table: Sütunu, satırı veya tabloyu sil
     edit_last_message: Son iletiyi düzenle

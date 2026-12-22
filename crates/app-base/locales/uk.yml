@@ -91,6 +91,13 @@ settings:
     platform: Платформа
     locale: Мова та часовий пояс
     signed_in: Вхід виконано
+    teams_connection: Підключення до Teams
+    live_updates: Оновлення наживо
+    sign_in_progress: Стан входу
+    connection_connected: Підключено
+    live_off: Вимкнено
+    sign_in_idle: Неактивний
+    connection_diagnostics_hint: "Якщо Teams довго залишається в стані «Підключення», порівняйте ці три стани. Вони стосуються Teams; Messenger використовує окремий сеанс. Натисніть %{keys}, щоб відкрити діагностику."
     "yes": "Так"
     "no": "Ні"
     debug_logging: Налагоджувальне журналювання
@@ -1434,6 +1441,7 @@ shortcuts:
     bold: "Жирний"
     code: "Код"
     code_block: "Блок коду"
+    connection_diagnostics: "Діагностика підключення"
     decline_call: "Відхилити виклик"
     delete_column_row_or_table: "Видалити стовпець, рядок або таблицю"
     edit_last_message: "Редагувати останнє повідомлення"

@@ -432,6 +432,23 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn connection_diagnostics_shortcut_is_available_over_text_fields(cx: &mut TestAppContext) {
+        registered(cx);
+        let keys = if cfg!(target_os = "macos") {
+            "alt-cmd-shift-d"
+        } else {
+            "ctrl-alt-shift-d"
+        };
+        let shortcut = SHORTCUTS
+            .iter()
+            .find(|shortcut| shortcut.label == "Connection diagnostics")
+            .expect("connection diagnostics shortcut is registered");
+        let action = Some(action_name(shortcut));
+        assert_eq!(bound_action(cx, keys, &[]), action);
+        assert_eq!(bound_action(cx, keys, &[super::TEXT_FIELD_CONTEXT]), action);
+    }
+
+    #[gpui_kit::test]
     fn every_listed_shortcut_resolves_to_its_action(cx: &mut TestAppContext) {
         registered(cx);
         for shortcut in SHORTCUTS {

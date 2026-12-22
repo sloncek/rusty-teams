@@ -91,6 +91,13 @@ settings:
     platform: Platforma
     locale: Jazyk a časové pásmo
     signed_in: Prihlásený
+    teams_connection: Pripojenie k Teams
+    live_updates: Živé aktualizácie
+    sign_in_progress: Priebeh prihlasovania
+    connection_connected: Pripojené
+    live_off: Vypnuté
+    sign_in_idle: Nečinné
+    connection_diagnostics_hint: "Ak Teams stále zobrazuje stav Pripája sa, porovnaj tieto tri stavy. Týkajú sa Teams; Messenger používa samostatnú reláciu. Diagnostiku otvoríš stlačením %{keys}."
     "yes": "Áno"
     "no": "Nie"
     debug_logging: Ladenie a zaznamenávanie
@@ -1434,6 +1441,7 @@ shortcuts:
     bold: "Tučné"
     code: "Kód"
     code_block: "Blok kódu"
+    connection_diagnostics: "Diagnostika pripojenia"
     decline_call: "Odmietnuť hovor"
     delete_column_row_or_table: "Odstrániť stĺpec, riadok alebo tabuľku"
     edit_last_message: "Upraviť poslednú správu"

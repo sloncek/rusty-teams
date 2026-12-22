@@ -91,6 +91,13 @@ settings:
     platform: 平台
     locale: 語言與時區
     signed_in: 已登入
+    teams_connection: Teams 連線
+    live_updates: 即時更新
+    sign_in_progress: 登入進度
+    connection_connected: 已連線
+    live_off: 關閉
+    sign_in_idle: 閒置
+    connection_diagnostics_hint: "如果 Teams 一直顯示「連線中」，請比較這三項狀態。這些狀態描述 Teams；Messenger 使用獨立的工作階段。按下 %{keys} 開啟連線診斷。"
     "yes": "是"
     "no": "否"
     debug_logging: 偵錯記錄
@@ -1434,6 +1441,7 @@ shortcuts:
     bold: "粗體"
     code: "程式碼"
     code_block: "程式碼區塊"
+    connection_diagnostics: "連線診斷"
     decline_call: "拒絕來電"
     delete_column_row_or_table: "刪除欄、列或表格"
     edit_last_message: "編輯上一則訊息"

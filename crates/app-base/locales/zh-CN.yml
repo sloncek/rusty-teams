@@ -91,6 +91,13 @@ settings:
     platform: 平台
     locale: 语言和时区
     signed_in: 已登录
+    teams_connection: Teams 连接
+    live_updates: 实时更新
+    sign_in_progress: 登录进度
+    connection_connected: 已连接
+    live_off: 关闭
+    sign_in_idle: 空闲
+    connection_diagnostics_hint: "如果 Teams 一直显示“正在连接”，请对照这三项状态。它们描述的是 Teams；Messenger 使用独立会话。按 %{keys} 打开连接诊断。"
     "yes": "是"
     "no": "否"
     debug_logging: 调试日志
@@ -1434,6 +1441,7 @@ shortcuts:
     bold: "粗体"
     code: "代码"
     code_block: "代码块"
+    connection_diagnostics: "连接诊断"
     decline_call: "拒接来电"
     delete_column_row_or_table: "删除列、行或表格"
     edit_last_message: "编辑最后一条消息"
