@@ -749,8 +749,22 @@ impl LocalVideo {
         self.screen.capture.is_some()
     }
 
-    pub fn portal_is_open(&self) -> bool {
-        self.portal_armed
+    pub(crate) fn uses_macos_picker(&self) -> bool {
+        cfg!(target_os = "macos") && self.mode == VideoMode::Platform
+    }
+
+    pub(crate) fn stop_picker_frames_before_end(&self) {
+        // The end update lets the app show private surfaces again. Gate any
+        // more frames now, even when the capture is detached later in teardown.
+        if self.uses_macos_picker()
+            && let Some(capture) = &self.screen.capture
+        {
+            capture.stop_frames();
+        }
+    }
+
+    pub(crate) fn is_current_portal(&self, generation: u64) -> bool {
+        self.portal_generation == generation && (self.portal_armed || self.portal_bound)
     }
 
     /// The system picker is open, or its pick is bound but `start_share` has
@@ -1260,14 +1274,16 @@ impl LocalVideo {
     }
 
     pub fn accept_portal(&mut self, generation: u64) -> bool {
-        if self.portal_armed && self.portal_generation == generation {
+        if !self.is_current_portal(generation) {
+            return false;
+        }
+        if self.portal_armed {
             self.portal_armed = false;
             self.portal_keep = true;
             self.portal_bound = true;
-            true
-        } else {
-            false
         }
+        // A retry can reuse a bound pick, but only until it starts or stops.
+        self.portal_keep
     }
 
     pub fn open_portal(
@@ -1299,14 +1315,14 @@ impl LocalVideo {
         self.portal_bound = false;
         self.screen.capture = None;
         let mut sink = self.screen_sink();
-        let updates = self.updates.clone();
-        // `stop_share` moves the generation on, so only an end the app did not
-        // ask for switches the share off.
-        let ended = self.report_end(
-            SCREEN_SHARE_STOPPED_NOTICE,
-            &self.share_generation,
-            CallCommand::StopShare,
-        );
+        self.share_generation.fetch_add(1, Ordering::SeqCst);
+        let report_end = {
+            let commands = commands.clone();
+            move |notice| {
+                let _ = commands.send(CallCommand::PortalShareEnded { generation, notice });
+            }
+        };
+        let ended = report_end.clone();
         let capture = start_portal_capture(
             kind,
             self.share_fps.clone(),
@@ -1315,15 +1331,12 @@ impl LocalVideo {
                 PortalFollowUp::Share(source) => {
                     let _ = commands.send(CallCommand::FinishPortalShare { source, generation });
                 }
-                PortalFollowUp::Quiet => {
-                    let _ = commands.send(CallCommand::AbandonPortalShare);
-                }
-                PortalFollowUp::Notice(text) => {
-                    let _ = updates.send(CallUpdate::Notice(text.to_owned()));
-                    let _ = commands.send(CallCommand::AbandonPortalShare);
-                }
+                PortalFollowUp::Quiet => report_end(None),
+                PortalFollowUp::Notice(text) => report_end(Some(text.to_owned())),
             },
-            ended,
+            move |reason| {
+                ended(reason.map(|reason| notice_with_detail(SCREEN_SHARE_STOPPED_NOTICE, reason)));
+            },
         )?;
         self.portal_armed = true;
         self.screen.capture = Some(capture);
@@ -1555,10 +1568,22 @@ mod tests {
         assert!(video.accept_portal(7));
         assert!(video.portal_awaiting_start());
         assert!(!video.share_live(), "a pick waits for StartShare");
+        assert!(
+            video.accept_portal(7),
+            "a queued pick can retry on the same capture"
+        );
         video.portal_keep = false;
         assert!(video.share_live(), "a started portal share is live");
+        assert!(
+            !video.accept_portal(7),
+            "a duplicate cannot restart the share"
+        );
         video.stop_share();
         assert!(!video.sharing() && !video.share_live() && !video.portal_awaiting_start());
+        assert!(
+            !video.accept_portal(7),
+            "a stopped pick cannot restart capture"
+        );
     }
 
     #[tokio::test]
@@ -1602,6 +1627,10 @@ mod tests {
         assert!(
             !video.accept_portal(first),
             "the old picker's pick is dropped"
+        );
+        assert!(
+            !video.is_current_portal(first),
+            "a stale end cannot close the new picker"
         );
         assert!(!video.share_live());
         assert!(video.accept_portal(video.portal_generation));

@@ -115,7 +115,7 @@ pub enum SidebarTab {
     Chats,
     Channels,
     Calendar,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     Messenger,
     Calls,
     Agents,
@@ -128,7 +128,7 @@ impl SidebarTab {
             SidebarTab::Chats => tr("rail.chat"),
             SidebarTab::Channels => tr("rail.teams"),
             SidebarTab::Calendar => tr("rail.calendar"),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             SidebarTab::Messenger => "Messenger".to_owned(),
             SidebarTab::Calls => tr("rail.calls"),
             SidebarTab::Agents => tr("rail.agents"),
@@ -142,7 +142,7 @@ impl SidebarTab {
             SidebarTab::Chats => "chats",
             SidebarTab::Channels => "channels",
             SidebarTab::Calendar => "calendar",
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             SidebarTab::Messenger => "messenger",
             SidebarTab::Calls => "calls",
             SidebarTab::Agents => "agents",
@@ -155,7 +155,7 @@ impl SidebarTab {
             SidebarTab::Chats,
             SidebarTab::Channels,
             SidebarTab::Calendar,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             SidebarTab::Messenger,
             SidebarTab::Calls,
             SidebarTab::Agents,
@@ -590,9 +590,13 @@ impl SidebarView {
         match tab {
             SidebarTab::Agents => crate::agents::agents_enabled(cx),
             SidebarTab::Calendar => state.calendar_available(),
-            #[cfg(target_os = "macos")]
-            SidebarTab::Messenger => option_env!("RUSTY_TEAMS_MESSENGER_PREVIEW").is_some()
-                || std::env::var_os("RUSTY_TEAMS_MESSENGER_PREVIEW").is_some(),
+            #[cfg(any(target_os = "macos", windows))]
+            SidebarTab::Messenger => {
+                state.mode.context == app_base::account_context::TeamsContext::Work
+                    && (cfg!(windows)
+                        || option_env!("RUSTY_TEAMS_MESSENGER_PREVIEW").is_some()
+                        || std::env::var_os("RUSTY_TEAMS_MESSENGER_PREVIEW").is_some())
+            }
             SidebarTab::Channels => state.mode.capabilities().teams_and_channels,
             SidebarTab::Calls => state.mode.capabilities().calls(),
             SidebarTab::Activity | SidebarTab::Chats => true,
@@ -638,7 +642,7 @@ impl SidebarView {
                 state.refresh_calendar(cx);
             }),
             SidebarTab::Calendar => self.state.update(cx, |state, cx| state.open_calendar(cx)),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             SidebarTab::Messenger => {}
             SidebarTab::Activity => {
                 let activity = self.activity_panel.read(cx).activity();
@@ -675,7 +679,7 @@ impl SidebarView {
             | SidebarTab::Calendar
             | SidebarTab::Calls
             | SidebarTab::Agents => None,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             SidebarTab::Messenger => None,
         };
         if let Some(selection) = selection {
@@ -2523,7 +2527,7 @@ impl Render for SidebarView {
                 None => div().into_any_element(),
             },
             SidebarTab::Calls | SidebarTab::Calendar => div().into_any_element(),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             SidebarTab::Messenger => div().into_any_element(),
         };
         let header = match self.tab {
@@ -2551,7 +2555,7 @@ impl Render for SidebarView {
             ),
             SidebarTab::Agents => Some(page_header(&self.tab.title())),
             SidebarTab::Activity | SidebarTab::Calls | SidebarTab::Calendar => None,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             SidebarTab::Messenger => None,
         };
         v_flex()

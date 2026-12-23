@@ -14,7 +14,9 @@ mod probe {
     use std::time::{Duration, Instant};
 
     use tokio::sync::mpsc::UnboundedReceiver;
-    use webview::{EmbedBounds, EmbedEvent, EmbedHost, EmbedSpec, MainEmbed};
+    use webview::{
+        EmbedBounds, EmbedEvent, EmbedHost, EmbedNavigationPolicy, EmbedSpec, MainEmbed,
+    };
     use windows::Win32::Foundation::{HINSTANCE, HWND, RECT};
     use windows::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, GetWindowRgn, HGDIOBJ};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -91,6 +93,7 @@ mod probe {
                 parent: parent.0 as isize,
                 url: PAGE_URL.to_owned(),
                 background: 0x1f1f1f,
+                navigation_policy: EmbedNavigationPolicy::Microsoft,
             })
             .ok_or("open returned no embed")?;
         let mut probe = Probe {

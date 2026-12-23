@@ -380,11 +380,11 @@ async fn run_meeting(outcome: Outcome) {
                     return;
                 }
                 s.portal_pending = Some(ShareKind::Window);
-                s.share_pending = Some(ShareSource {
+                s.share_pending = Some(CallCommand::StartShare(ShareSource {
                     id: 7,
                     kind: ShareKind::Screen,
                     title: "demo".into(),
-                });
+                }));
                 next.deadline = Some(Instant::now());
                 return;
             }
@@ -449,7 +449,10 @@ async fn run_meeting(outcome: Outcome) {
                 return;
             }
             assert!(s.restart_at.is_some_and(|t| t < deadline.unwrap()));
-            assert_eq!(s.share_pending.take().unwrap().id, 7);
+            assert!(matches!(
+                s.share_pending.take(),
+                Some(CallCommand::StartShare(ShareSource { id: 7, .. }))
+            ));
             assert_eq!(s.portal_pending.take(), Some(ShareKind::Window));
             retrying = true;
             return;

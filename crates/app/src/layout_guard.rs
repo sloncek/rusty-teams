@@ -1675,6 +1675,26 @@ pub(crate) mod frames {
         (640., 480., false),
     ];
 
+    #[cfg(any(target_os = "macos", windows))]
+    #[gpui_kit::test]
+    fn messenger_demo_renders_an_offline_message(cx: &mut TestAppContext) {
+        let (handle, _) = mount(cx);
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        visual.simulate_resize(size(px(640.), px(480.)));
+        let shell = visual.update(|window, cx| {
+            window
+                .root::<gpui_kit::base::Root>()
+                .flatten()
+                .and_then(|root| root.read(cx).view().clone().downcast::<AppShell>().ok())
+                .expect("app shell is the root view")
+        });
+        visual.update(|_, cx| {
+            shell.update(cx, |shell, cx| shell.restore_messenger_for_test(cx));
+        });
+        collect(&mut visual, Some("shell/messenger-message"));
+        assert!(visual.debug_bounds("shell/messenger-message").is_some());
+    }
+
     #[gpui_kit::test]
     fn title_search_is_centered_on_the_window(cx: &mut TestAppContext) {
         // The update button's label sets how much room the search has. Other tests switch the

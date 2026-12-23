@@ -108,11 +108,25 @@ pub enum Capture {
         stop: Arc<AtomicBool>,
         thread: Option<JoinHandle<()>>,
         release: Option<Release>,
+        startup: Option<Arc<Mutex<()>>>,
     },
     Task(TaskHandle<()>),
 }
 
 impl Capture {
+    pub(crate) fn stop_frames(&self) {
+        match self {
+            Self::Thread { stop, startup, .. } => {
+                stop.store(true, Ordering::SeqCst);
+                if let Some(startup) = startup {
+                    // Finish any concurrent start before its owner removes the privacy gate.
+                    drop(startup.lock().unwrap_or_else(|error| error.into_inner()));
+                }
+            }
+            Self::Task(task) => task.abort(),
+        }
+    }
+
     pub fn spawn_thread(
         name: &str,
         body: impl FnOnce(Arc<AtomicBool>) + Send + 'static,
@@ -129,7 +143,15 @@ impl Capture {
             stop,
             thread: Some(thread),
             release: None,
+            startup: None,
         })
+    }
+
+    pub(crate) fn with_startup_barrier(mut self, barrier: Option<Arc<Mutex<()>>>) -> Self {
+        if let Self::Thread { startup, .. } = &mut self {
+            *startup = barrier;
+        }
+        self
     }
 
     /// `release` runs when the capture is stopped, even if its thread hangs.
@@ -143,13 +165,11 @@ impl Capture {
 
 impl Drop for Capture {
     fn drop(&mut self) {
+        self.stop_frames();
         match self {
             Capture::Thread {
-                stop,
-                thread,
-                release,
+                thread, release, ..
             } => {
-                stop.store(true, Ordering::SeqCst);
                 if let Some(release) = release.take() {
                     release();
                 }
@@ -160,7 +180,7 @@ impl Drop for Capture {
                         .push(thread);
                 }
             }
-            Capture::Task(task) => task.abort(),
+            Capture::Task(_) => {}
         }
     }
 }

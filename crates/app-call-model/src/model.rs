@@ -312,6 +312,7 @@ pub struct CallModel {
     pub cameras: Vec<CameraDevice>,
     pub camera: DeviceChoice,
     pub share_picker: SharePicker,
+    pub preparing_share: bool,
     pub local_share_source: Option<ShareSource>,
     pub share_sources: Vec<ShareSource>,
     pub share_thumbnails: Vec<(ShareSource, Arc<gpui_kit::RenderImage>)>,
@@ -386,6 +387,7 @@ impl CallModel {
             cameras: Vec::new(),
             camera: DeviceChoice::SystemDefault,
             share_picker: SharePicker::List,
+            preparing_share: false,
             local_share_source: None,
             share_sources: Vec::new(),
             share_thumbnails: Vec::new(),
@@ -429,6 +431,10 @@ impl CallModel {
             local_detector: SpeakingDetector::default(),
             remote_detector: SpeakingDetector::default(),
         }
+    }
+
+    pub fn share_capture_pending_or_active(&self) -> bool {
+        self.preparing_share || self.local_share_source.is_some()
     }
 
     pub fn test() -> Self {
@@ -486,6 +492,11 @@ impl CallModel {
                 if !matches!(state, CallState::Connected { .. }) {
                     self.silence();
                 }
+                if matches!(state, CallState::Ended { .. }) {
+                    self.preparing_share = false;
+                    self.local_share_source = None;
+                    self.share_sound = false;
+                }
                 self.state = state;
             }
             CallUpdate::Muted(muted) => {
@@ -533,7 +544,10 @@ impl CallModel {
             CallUpdate::VideoReady | CallUpdate::VideoStopped(_) | CallUpdate::Notice(_) => {}
             CallUpdate::Camera(on) => self.camera_on = on,
             CallUpdate::Cameras(cameras) => self.cameras = cameras,
+            CallUpdate::PreparingShare(_) => self.preparing_share = true,
+            CallUpdate::SharePreparationFailed => self.preparing_share = false,
             CallUpdate::LocalShare(source) => {
+                self.preparing_share = false;
                 if source.is_none() {
                     self.share_sound = false;
                 }
@@ -2234,6 +2248,31 @@ mod tests {
         model.apply(CallUpdate::LocalShare(None));
         assert!(!model.share_sound);
         assert!(model.local_share_source.is_none());
+    }
+
+    #[test]
+    fn picker_suppression_transfers_to_the_active_share_until_capture_stops() {
+        let mut model = connected_model();
+        model.preparing_share = true;
+        assert!(model.share_capture_pending_or_active());
+        model.apply(CallUpdate::LocalShare(Some(ShareSource {
+            id: 0,
+            kind: calling::ShareKind::Window,
+            title: String::new(),
+        })));
+        assert!(model.share_capture_pending_or_active());
+        model.apply(CallUpdate::LocalShare(None));
+        assert!(!model.share_capture_pending_or_active());
+
+        model.preparing_share = true;
+        model.apply(CallUpdate::LocalShare(None)); // The picker was cancelled before it became live.
+        assert!(!model.share_capture_pending_or_active());
+
+        model.preparing_share = true;
+        model.apply(CallUpdate::State(CallState::Ended {
+            reason: EndReason::LocalHangup,
+        }));
+        assert!(!model.share_capture_pending_or_active());
     }
 
     #[test]

@@ -2,16 +2,18 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use reqwest::{Client, Method, StatusCode, header};
+use reqwest::{Client, Method, RequestBuilder, StatusCode, Url, header};
 use uuid::Uuid;
 
 use crate::calendar::{
     AttendeeResponseCounts, CalendarEvent, CalendarSource, EventAttendee, ResponseType, ShowAs,
 };
 use crate::error::{Error, Result};
-use crate::ical::{CalDavEventDraft, exclude_occurrence_from_ics, expand_events, parse_calendar};
+use crate::ical::{
+    CalDavEventDraft, ExpansionBudget, exclude_occurrence_from_ics, expand_events, parse_calendar,
+};
 
-use super::discovery::{DiscoverResult, discover, reject_https_downgrade, resolve_url};
+use super::discovery::{DiscoverResult, allows_credentials, discover, resolve_url};
 use super::xml::{calendar_query_body, parse_calendar_query, parse_multistatus, propfind_body};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
@@ -33,19 +35,32 @@ pub struct CalDavEvent {
 
 pub struct CalDavClient {
     http: Client,
+    server: Url,
     username: String,
     password: String,
 }
 
 impl CalDavClient {
-    pub fn new(username: impl Into<String>, password: impl Into<String>) -> Result<Self> {
+    pub fn new(
+        server: &str,
+        username: impl Into<String>,
+        password: impl Into<String>,
+    ) -> Result<Self> {
+        let server =
+            Url::parse(server).map_err(|error| Error::UnexpectedAnswer(error.to_string()))?;
+        if !allows_credentials(&server, &server) {
+            return Err(Error::UnexpectedAnswer(
+                "CalDAV requires an HTTP(S) server URL without embedded credentials".into(),
+            ));
+        }
+        let origin = server.clone();
         let http = Client::builder()
             .timeout(REQUEST_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::custom(|attempt| {
-                let previous = attempt.previous().last().map(|u| u.as_str()).unwrap_or("");
-                let next = attempt.url().as_str();
-                if previous.starts_with("https://") && next.starts_with("http://") {
-                    attempt.error(std::io::Error::other("https downgrade"))
+            .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+                if !allows_credentials(&origin, attempt.url()) {
+                    attempt.error(std::io::Error::other(
+                        "CalDAV refused a redirect outside its server origin",
+                    ))
                 } else if attempt.previous().len() > 10 {
                     attempt.stop()
                 } else {
@@ -56,9 +71,23 @@ impl CalDavClient {
             .map_err(map_reqwest)?;
         Ok(CalDavClient {
             http,
+            server,
             username: username.into(),
             password: password.into(),
         })
+    }
+
+    fn request(&self, method: Method, url: &str) -> Result<RequestBuilder> {
+        let url = Url::parse(url).map_err(|error| Error::UnexpectedAnswer(error.to_string()))?;
+        if !allows_credentials(&self.server, &url) {
+            return Err(Error::UnexpectedAnswer(
+                "CalDAV refused a request outside its configured server origin".into(),
+            ));
+        }
+        Ok(self
+            .http
+            .request(method, url)
+            .basic_auth(&self.username, Some(&self.password)))
     }
 
     pub async fn discover(&self, url: &str) -> Result<DiscoverResult> {
@@ -117,8 +146,12 @@ impl CalDavClient {
         }
         let resources = resources?;
         let mut out = Vec::new();
+        let mut budget = ExpansionBudget::default();
         for (href, etag, data) in resources {
-            let absolute = resolve_url(calendar_href, &href).unwrap_or(href);
+            let Ok(absolute) = resolve_url(calendar_href, &href) else {
+                log::warn!("CalDAV skipped an event stored on another site");
+                continue;
+            };
             let parsed = parse_calendar(&data);
             let series_uids: HashSet<String> = parsed
                 .iter()
@@ -129,7 +162,7 @@ impl CalDavClient {
                 })
                 .map(|event| event.uid.clone())
                 .collect();
-            let expanded = expand_events(parsed, from, to);
+            let expanded = expand_events(parsed, from, to, &mut budget);
             for item in expanded {
                 let mut event = to_calendar_event(&item, account_id, &absolute, calendar_name);
                 let uid = event.ical_uid.clone().unwrap_or_default();
@@ -155,9 +188,7 @@ impl CalDavClient {
         let href = format!("{}{}.ics", ensure_trailing_slash(calendar_href), draft.uid);
         let body = crate::ical::build_vevent(draft, stamp);
         let response = self
-            .http
-            .put(&href)
-            .basic_auth(&self.username, Some(&self.password))
+            .request(Method::PUT, &href)?
             .header(header::CONTENT_TYPE, "text/calendar; charset=utf-8")
             .header(header::IF_NONE_MATCH, "*")
             .body(body)
@@ -175,10 +206,7 @@ impl CalDavClient {
     }
 
     pub async fn delete(&self, href: &str, etag: Option<&str>) -> Result<()> {
-        let mut request = self
-            .http
-            .delete(href)
-            .basic_auth(&self.username, Some(&self.password));
+        let mut request = self.request(Method::DELETE, href)?;
         if let Some(etag) = etag {
             request = request.header(header::IF_MATCH, format!("\"{etag}\""));
         }
@@ -201,9 +229,7 @@ impl CalDavClient {
         etag: Option<&str>,
     ) -> Result<()> {
         let response = self
-            .http
-            .get(href)
-            .basic_auth(&self.username, Some(&self.password))
+            .request(Method::GET, href)?
             .send()
             .await
             .map_err(map_reqwest)?;
@@ -218,9 +244,7 @@ impl CalDavClient {
             exclude_occurrence_from_ics(&body, occurrence).map_err(Error::UnexpectedAnswer)?;
         let match_etag = etag.or(fresh_etag.as_deref());
         let mut request = self
-            .http
-            .put(href)
-            .basic_auth(&self.username, Some(&self.password))
+            .request(Method::PUT, href)?
             .header(header::CONTENT_TYPE, "text/calendar; charset=utf-8")
             .body(updated);
         if let Some(etag) = match_etag {
@@ -250,9 +274,7 @@ impl CalDavClient {
         partstat: &str,
     ) -> Result<()> {
         let response = self
-            .http
-            .get(href)
-            .basic_auth(&self.username, Some(&self.password))
+            .request(Method::GET, href)?
             .send()
             .await
             .map_err(map_reqwest)?;
@@ -266,9 +288,7 @@ impl CalDavClient {
         let updated = patch_partstat(&body, mailto, partstat);
         let match_etag = etag.or(fresh_etag.as_deref());
         let mut request = self
-            .http
-            .put(href)
-            .basic_auth(&self.username, Some(&self.password))
+            .request(Method::PUT, href)?
             .header(header::CONTENT_TYPE, "text/calendar; charset=utf-8")
             .body(updated);
         if let Some(etag) = match_etag {
@@ -293,16 +313,13 @@ impl CalDavClient {
     pub async fn propfind(&self, url: &str, depth: &str, body: &str) -> Result<String> {
         let method = Method::from_bytes(b"PROPFIND").unwrap();
         let response = self
-            .http
-            .request(method, url)
-            .basic_auth(&self.username, Some(&self.password))
+            .request(method, url)?
             .header("Depth", depth)
             .header(header::CONTENT_TYPE, "application/xml; charset=utf-8")
             .body(body.to_owned())
             .send()
             .await
             .map_err(map_reqwest)?;
-        reject_https_downgrade(url, response.url().as_str())?;
         if response.status() == StatusCode::UNAUTHORIZED {
             let www = response
                 .headers()
@@ -335,9 +352,7 @@ impl CalDavClient {
         let method = Method::from_bytes(b"REPORT").unwrap();
         let body = calendar_query_body(start, end, expand);
         let response = self
-            .http
-            .request(method, url)
-            .basic_auth(&self.username, Some(&self.password))
+            .request(method, url)?
             .header("Depth", "1")
             .header(header::CONTENT_TYPE, "application/xml; charset=utf-8")
             .body(body)
@@ -524,5 +539,31 @@ mod object_id_tests {
         assert_ne!(a, b);
         assert!(a.ends_with("#20260105T090000Z"));
         assert_eq!(href_from_object_id(&a), "https://dav.example/cal/evt.ics");
+    }
+}
+
+#[cfg(test)]
+mod credentials_tests {
+    use super::*;
+
+    #[test]
+    fn authenticated_requests_revalidate_even_previously_saved_calendar_links() {
+        let client = CalDavClient::new(
+            "https://calendar.account-one.example/",
+            "fixture-user",
+            "fixture-password",
+        )
+        .unwrap();
+        let request = client
+            .request(Method::GET, "https://calendar.account-one.example/dav/abc")
+            .unwrap()
+            .build()
+            .unwrap();
+        assert!(request.headers().contains_key(header::AUTHORIZATION));
+        assert!(
+            client
+                .request(Method::GET, "https://calendar.account-two.example/dav/abc")
+                .is_err()
+        );
     }
 }

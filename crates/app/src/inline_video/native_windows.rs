@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 
 use gpui_kit::*;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
-use webview::{EmbedBounds, EmbedEvent, EmbedHost, EmbedSpec, MainEmbed};
+use webview::{EmbedBounds, EmbedEvent, EmbedHost, EmbedNavigationPolicy, EmbedSpec, MainEmbed};
 
 use crate::notify::platform;
 use crate::theme;
@@ -59,6 +59,7 @@ impl Native {
             parent,
             url: url.to_owned(),
             background: theme::background_hex(),
+            navigation_policy: EmbedNavigationPolicy::Microsoft,
         })?;
         let (opened, new_windows) = unbounded_channel();
         std::thread::spawn(move || {
@@ -68,7 +69,9 @@ impl Native {
                         let _ = opened.send(target);
                     }
                     EmbedEvent::Closed => break,
-                    EmbedEvent::Navigated(_) | EmbedEvent::Loaded => {}
+                    EmbedEvent::Navigated(_)
+                    | EmbedEvent::Loaded
+                    | EmbedEvent::UnsupportedRuntime => {}
                 }
             }
         });

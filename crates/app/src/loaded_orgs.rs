@@ -99,7 +99,7 @@ pub enum LoadedOrgsEvent {
     Shown { open: Option<OpenTarget> },
     /// A guest org was stopped; its views go.
     Closed(Entity<AppState>),
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     CallChanged,
 }
 
@@ -134,6 +134,20 @@ pub fn call_holder(cx: &App) -> Option<Entity<AppState>> {
         .states()
         .into_iter()
         .find(|state| state.read(cx).call.is_some())
+}
+
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) fn messenger_share_blocked(cx: &App) -> bool {
+    handle(cx).is_some_and(|orgs| {
+        orgs.read(cx).states().iter().any(|state| {
+            let state = state.read(cx);
+            state
+                .call
+                .iter()
+                .chain(&state.held_call)
+                .any(|call| call.model.share_capture_pending_or_active())
+        })
+    })
 }
 
 /// The org a quit or a sign-out asks about: the one that holds the call, else the shown one.
@@ -187,7 +201,7 @@ impl LoadedOrgs {
             AppEvent::Sidebar => self.share_unread(&state, cx),
             AppEvent::Call => {
                 self.follow_call(cx);
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", windows))]
                 cx.emit(LoadedOrgsEvent::CallChanged);
             }
             _ => {}
@@ -463,8 +477,34 @@ impl MainRoot {
             shown: shell,
             _subscription: cx.subscribe_in(&orgs, window, Self::on_orgs_event),
         };
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            use crate::call::share_actions::BeforeShareCapture;
+
+            let weak = cx.weak_entity();
+            cx.set_global(BeforeShareCapture(std::rc::Rc::new(move |cx| {
+                Self::prepare_messenger_for_capture(&weak, cx)
+            })));
+        }
         root.claim_close(window, cx);
         root
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    fn prepare_messenger_for_capture(root: &WeakEntity<Self>, cx: &mut App) -> bool {
+        let suppressed = root
+            .update(cx, |root, cx| {
+                for (_, shell) in &root.shells {
+                    shell.update(cx, |shell, cx| {
+                        shell.suppress_messenger();
+                        cx.notify();
+                    });
+                }
+            })
+            .is_ok();
+        #[cfg(target_os = "macos")]
+        let suppressed = suppressed || crate::main_window::is_hidden(cx);
+        suppressed
     }
 
     fn on_orgs_event(
@@ -482,6 +522,10 @@ impl MainRoot {
                     .iter()
                     .find(|(known, _)| *known == state)
                     .map(|(_, shell)| shell.clone());
+                #[cfg(any(target_os = "macos", windows))]
+                if known.as_ref() != Some(&self.shown) {
+                    self.shown.update(cx, |shell, _| shell.close_messenger());
+                }
                 let shell = match known {
                     Some(shell) => {
                         shell.update(cx, |shell, cx| {
@@ -511,7 +555,7 @@ impl MainRoot {
                 cx.notify();
             }
             LoadedOrgsEvent::Closed(state) => self.shells.retain(|(known, _)| known != state),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             LoadedOrgsEvent::CallChanged => self.shown.update(cx, |_, cx| cx.notify()),
         }
     }
@@ -546,6 +590,25 @@ mod tests {
 
     use super::{GuestSetup, install};
     use crate::app_state::{AppHandle, AppState, Mode};
+
+    #[cfg(target_os = "macos")]
+    #[gpui_kit::test]
+    fn a_missing_shell_only_allows_capture_if_the_main_window_is_known_closed(
+        cx: &mut TestAppContext,
+    ) {
+        let closed_root = gpui_kit::WeakEntity::new_invalid();
+        cx.update(|cx| {
+            assert!(!super::MainRoot::prepare_messenger_for_capture(
+                &closed_root,
+                cx
+            ));
+            let _ = crate::main_window::install(|_| None, cx);
+            assert!(super::MainRoot::prepare_messenger_for_capture(
+                &closed_root,
+                cx
+            ));
+        });
+    }
 
     fn org(id: &str, name: &str, guest: bool) -> app_base::orgs::Org {
         app_base::orgs::Org {
@@ -590,6 +653,34 @@ mod tests {
             assert!(shown.read(cx).shown && !home.read(cx).shown);
             assert_eq!(cx.global::<AppHandle>().0, shown);
             assert_eq!(orgs.read(cx).states().len(), 2);
+
+            #[cfg(any(target_os = "macos", windows))]
+            {
+                assert!(!super::messenger_share_blocked(cx));
+                let (handle, _control) = calling::call_channel();
+                home.update(cx, |state, _| {
+                    let mut call = crate::call::ActiveCall::new(
+                        1,
+                        crate::call::CallModel::meeting("Standup", false),
+                        handle.commands,
+                        None,
+                        handle.video,
+                    );
+                    call.model.preparing_share = true;
+                    state.held_call = Some(call);
+                });
+                assert!(super::messenger_share_blocked(cx));
+                home.update(cx, |state, _| {
+                    state
+                        .held_call
+                        .as_mut()
+                        .unwrap()
+                        .model
+                        .apply(calling::CallUpdate::SharePreparationFailed);
+                });
+                assert!(!super::messenger_share_blocked(cx));
+                home.update(cx, |state, _| state.held_call = None);
+            }
 
             shown.update(cx, |state, cx| state.leave_guest_org(cx));
         });

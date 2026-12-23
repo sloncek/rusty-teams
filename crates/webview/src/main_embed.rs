@@ -3,12 +3,11 @@ use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::Once;
 
-use session::trusted_url::{MICROSOFT_HOSTS, is_trusted_https_url};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
-    NavigationCompletedEventHandler, NavigationStartingEventHandler,
+    DownloadStartingEventHandler, NavigationCompletedEventHandler, NavigationStartingEventHandler,
     NewWindowRequestedEventHandler, SourceChangedEventHandler, take_pwstr,
 };
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -17,14 +16,15 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HRESULT, HSTRING, Interface, PCWSTR, PWSTR, w};
 
-use crate::embed::{EmbedEvent, EmbedSpec};
+use crate::embed::{EmbedEvent, EmbedNavigationPolicy, EmbedSpec};
 use crate::geometry::{EmbedBounds, local_cutouts};
 use crate::host::environment_options;
-use crate::host_dialog::block_app_launch;
+use crate::host_dialog::{block_app_launch, require_app_launch_block};
 
 const CONTAINER_CLASS: PCWSTR = w!("RustyTeamsEmbedContainer");
 const OWNER_SUBCLASS_ID: usize = 0x5254_4542;
@@ -93,7 +93,12 @@ impl EmbedHost {
     pub fn open(&self, spec: EmbedSpec) -> Option<(MainEmbed, UnboundedReceiver<EmbedEvent>)> {
         let owner = HWND(spec.parent as *mut _);
         let container = create_container(owner).ok()?;
-        follow_owner(owner);
+        if !follow_owner(owner) && spec.navigation_policy == EmbedNavigationPolicy::Messenger {
+            unsafe {
+                let _ = DestroyWindow(container);
+            }
+            return None;
+        }
         let (events, receiver) = unbounded_channel();
         let state = Rc::new(RefCell::new(EmbedState {
             spec,
@@ -140,12 +145,12 @@ impl MainEmbed {
             state.bounds = Some(bounds);
             state.visible = visible;
         }
-        layout(&self.state);
+        layout(&self.state, false);
     }
 
     pub fn set_cutouts(&self, cutouts: Vec<EmbedBounds>) {
         self.state.borrow_mut().cutouts = cutouts;
-        layout(&self.state);
+        layout(&self.state, false);
     }
 
     pub fn navigate(&self, url: String) {
@@ -167,7 +172,24 @@ impl MainEmbed {
     }
 
     pub fn close(&self) {
+        self.restore_parent_focus();
         teardown(&self.state);
+    }
+
+    pub fn restore_parent_focus(&self) {
+        let (owner, container) = {
+            let state = self.state.borrow();
+            if state.closed {
+                return;
+            }
+            (HWND(state.spec.parent as *mut _), state.container)
+        };
+        let focus = unsafe { GetFocus() };
+        if focus == container || unsafe { IsChild(container, focus) }.as_bool() {
+            unsafe {
+                let _ = SetFocus(Some(owner));
+            }
+        }
     }
 }
 
@@ -206,7 +228,13 @@ fn environment_ready(host: &Rc<HostInner>, environment: Option<ICoreWebView2Envi
 }
 
 fn create_controller(environment: &ICoreWebView2Environment, embed: &SharedEmbed) {
-    let container = embed.borrow().container;
+    let container = {
+        let state = embed.borrow();
+        if state.closed {
+            return;
+        }
+        state.container
+    };
     let target = embed.clone();
     let handler =
         CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |code, controller| {
@@ -237,6 +265,16 @@ fn attach(embed: &SharedEmbed, controller: ICoreWebView2Controller) -> windows::
         return Ok(());
     }
     let webview = unsafe { controller.CoreWebView2() }?;
+    let messenger = spec.navigation_policy == EmbedNavigationPolicy::Messenger;
+    let navigate = || unsafe { webview.Navigate(&HSTRING::from(spec.url.as_str())) };
+    if messenger {
+        // The container stays hidden until the isolated view has all its controls in place.
+        unsafe { controller.SetIsVisible(false) }?;
+        if let Err(error) = lock_down_messenger(&webview) {
+            let _ = events.send(EmbedEvent::UnsupportedRuntime);
+            return Err(error);
+        }
+    }
     unsafe {
         controller
             .cast::<ICoreWebView2Controller2>()?
@@ -248,17 +286,27 @@ fn attach(embed: &SharedEmbed, controller: ICoreWebView2Controller) -> windows::
             })?;
         webview.Settings()?.SetIsStatusBarEnabled(false)?;
     }
-    keep_on_microsoft_hosts(&webview)?;
-    block_app_launch(&webview)?;
-    watch_source(&webview, events.clone())?;
-    watch_loaded(&webview, events.clone())?;
-    forward_new_windows(&webview, events)?;
-    embed.borrow_mut().view = Some(EmbedView {
+    if messenger {
+        navigate()?;
+    } else {
+        keep_on_allowed_hosts(&webview, spec.navigation_policy)?;
+        block_app_launch(&webview)?;
+        watch_source(&webview, events.clone())?;
+        watch_loaded(&webview, events.clone())?;
+        forward_new_windows(&webview, events)?;
+    }
+    let mut state = embed.borrow_mut();
+    if state.closed {
+        drop(state);
+        return unsafe { controller.Close() };
+    }
+    state.view = Some(EmbedView {
         controller,
         webview: webview.clone(),
     });
-    layout(embed);
-    unsafe { webview.Navigate(&HSTRING::from(spec.url.as_str())) }
+    drop(state);
+    layout(embed, false);
+    if messenger { Ok(()) } else { navigate() }
 }
 
 fn fail(embed: &SharedEmbed) {
@@ -289,8 +337,8 @@ fn teardown(embed: &SharedEmbed) -> bool {
     true
 }
 
-fn layout(embed: &SharedEmbed) {
-    let (owner, container, bounds, visible, cutouts, controller) = {
+fn layout(embed: &SharedEmbed, owner_hiding: bool) {
+    let (owner, container, bounds, visible, cutouts, controller, messenger) = {
         let state = embed.borrow();
         if state.closed {
             return;
@@ -302,17 +350,30 @@ fn layout(embed: &SharedEmbed) {
             state.visible,
             state.cutouts.clone(),
             state.view.as_ref().map(|view| view.controller.clone()),
+            state.spec.navigation_policy == EmbedNavigationPolicy::Messenger,
         )
     };
     let Some(bounds) = bounds else {
         return;
     };
-    let shown = visible && bounds.has_area();
-    let mut origin = POINT {
-        x: bounds.x,
-        y: bounds.y,
-    };
+    let shown = visible
+        && bounds.has_area()
+        && (!messenger
+            || (!owner_hiding
+                && controller.is_some()
+                && unsafe { IsWindowVisible(owner).as_bool() && !IsIconic(owner).as_bool() }));
     unsafe {
+        if messenger && !shown {
+            let _ = ShowWindow(container, SW_HIDE);
+            if let Some(controller) = controller {
+                let _ = controller.SetIsVisible(false);
+            }
+            return;
+        }
+        let mut origin = POINT {
+            x: bounds.x,
+            y: bounds.y,
+        };
         let _ = ClientToScreen(owner, &mut origin);
         let _ = SetWindowPos(
             container,
@@ -359,10 +420,8 @@ unsafe fn apply_region(container: HWND, content: EmbedBounds, cutouts: &[EmbedBo
     }
 }
 
-fn follow_owner(owner: HWND) {
-    unsafe {
-        let _ = SetWindowSubclass(owner, Some(owner_procedure), OWNER_SUBCLASS_ID, 0);
-    }
+fn follow_owner(owner: HWND) -> bool {
+    unsafe { SetWindowSubclass(owner, Some(owner_procedure), OWNER_SUBCLASS_ID, 0).as_bool() }
 }
 
 extern "system" fn owner_procedure(
@@ -373,21 +432,26 @@ extern "system" fn owner_procedure(
     _subclass: usize,
     _data: usize,
 ) -> LRESULT {
-    if message == WM_WINDOWPOSCHANGED {
-        let moved: Vec<SharedEmbed> = OPEN_EMBEDS.with(|embeds| {
+    if matches!(message, WM_WINDOWPOSCHANGED | WM_SHOWWINDOW | WM_SIZE) {
+        // WM_SHOWWINDOW can arrive before Windows clears the owner's visible flag.
+        let owner_hiding = (message == WM_SHOWWINDOW && wparam.0 == 0)
+            || (message == WM_SIZE && wparam.0 == SIZE_MINIMIZED as usize);
+        let affected: Vec<SharedEmbed> = OPEN_EMBEDS.with(|embeds| {
             embeds
                 .borrow()
                 .iter()
                 .filter_map(Weak::upgrade)
                 .filter(|embed| {
-                    embed
-                        .try_borrow()
-                        .is_ok_and(|state| state.spec.parent == window.0 as isize)
+                    embed.try_borrow().is_ok_and(|state| {
+                        state.spec.parent == window.0 as isize
+                            && (message == WM_WINDOWPOSCHANGED
+                                || state.spec.navigation_policy == EmbedNavigationPolicy::Messenger)
+                    })
                 })
                 .collect()
         });
-        for embed in &moved {
-            layout(embed);
+        for embed in &affected {
+            layout(embed, owner_hiding);
         }
     }
     unsafe { DefSubclassProc(window, message, wparam, lparam) }
@@ -448,21 +512,59 @@ fn watch_source(
     unsafe { webview.add_SourceChanged(&handler, &mut token) }
 }
 
-/// The embed shares the Teams profile and its single sign-on, so it may only show Microsoft pages.
-fn keep_on_microsoft_hosts(webview: &ICoreWebView2) -> windows::core::Result<()> {
-    let handler = NavigationStartingEventHandler::create(Box::new(|_, arguments| {
+fn keep_on_allowed_hosts(
+    webview: &ICoreWebView2,
+    policy: EmbedNavigationPolicy,
+) -> windows::core::Result<()> {
+    let handler = NavigationStartingEventHandler::create(Box::new(move |_, arguments| {
         let Some(arguments) = arguments else {
             return Ok(());
         };
         let mut target = PWSTR::null();
-        unsafe { arguments.Uri(&mut target) }?;
-        if !is_trusted_https_url(&take_pwstr(target), &MICROSOFT_HOSTS) {
+        let read = unsafe { arguments.Uri(&mut target) };
+        let allowed = match read {
+            Ok(()) => policy.allows(&take_pwstr(target)),
+            Err(_) if policy == EmbedNavigationPolicy::Messenger => false,
+            Err(error) => return Err(error),
+        };
+        if !allowed {
             unsafe { arguments.SetCancel(true) }?;
         }
         Ok(())
     }));
     let mut token = 0;
-    unsafe { webview.add_NavigationStarting(&handler, &mut token) }
+    unsafe { webview.add_NavigationStarting(&handler, &mut token) }?;
+    if policy == EmbedNavigationPolicy::Messenger {
+        // Apply the same explicit HTTPS allowlist to subframe documents, including redirects.
+        unsafe { webview.add_FrameNavigationStarting(&handler, &mut token) }?;
+    }
+    Ok(())
+}
+
+fn lock_down_messenger(webview: &ICoreWebView2) -> windows::core::Result<()> {
+    keep_on_allowed_hosts(webview, EmbedNavigationPolicy::Messenger)?;
+    block_downloads(webview)?;
+    require_app_launch_block(webview)?;
+    let handler = NewWindowRequestedEventHandler::create(Box::new(|_, arguments| {
+        if let Some(arguments) = arguments {
+            unsafe { arguments.SetHandled(true) }?;
+        }
+        Ok(())
+    }));
+    let mut token = 0;
+    unsafe { webview.add_NewWindowRequested(&handler, &mut token) }
+}
+
+fn block_downloads(webview: &ICoreWebView2) -> windows::core::Result<()> {
+    let webview = webview.cast::<ICoreWebView2_4>()?;
+    let handler = DownloadStartingEventHandler::create(Box::new(|_, arguments| {
+        if let Some(arguments) = arguments {
+            unsafe { arguments.SetCancel(true) }?;
+        }
+        Ok(())
+    }));
+    let mut token = 0;
+    unsafe { webview.add_DownloadStarting(&handler, &mut token) }
 }
 
 fn watch_loaded(

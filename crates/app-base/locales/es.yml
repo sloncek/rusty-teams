@@ -31,6 +31,9 @@ common:
   quit: Salir
 notice:
   generic_detail: "Algo ha ido mal: %{detail}"
+  messenger_runtime_required: "Messenger no está disponible. Actualiza Microsoft Edge WebView2 Runtime y reinicia Rusty Teams."
+  messenger_start_failed: "No se pudo iniciar Messenger."
+  messenger_demo_offline: "El modo de demostración no tiene conexión. Abre Rusty Teams normalmente para usar Messenger."
   refused_org_no_sign_in: "%{name} pide un inicio de sesión que Rusty Teams aún no puede mostrar aquí, así que tu organización principal está abierta"
   refused_org: "El inicio de sesión en %{name} no ha terminado, así que tu organización principal está abierta. Cambia otra vez a %{name} para reintentarlo."
 settings:

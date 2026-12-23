@@ -450,6 +450,14 @@ pub(crate) fn block_app_launch(webview: &ICoreWebView2) -> windows::core::Result
     let Ok(webview) = webview.cast::<ICoreWebView2_18>() else {
         return Ok(());
     };
+    register_app_launch_block(&webview)
+}
+
+pub(crate) fn require_app_launch_block(webview: &ICoreWebView2) -> windows::core::Result<()> {
+    register_app_launch_block(&webview.cast::<ICoreWebView2_18>()?)
+}
+
+fn register_app_launch_block(webview: &ICoreWebView2_18) -> windows::core::Result<()> {
     let handler = LaunchingExternalUriSchemeEventHandler::create(Box::new(|_, arguments| {
         if let Some(arguments) = arguments {
             unsafe { arguments.SetCancel(true) }?;

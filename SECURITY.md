@@ -26,7 +26,7 @@ Every release asset is built by `.github/workflows/build.yml` from the tagged co
 Check that a file came from this repository's workflow, unchanged:
 
 ```bash
-gh attestation verify rusty-teams-<version>-windows-amd64.exe --repo danieldaeschle/rusty-teams
+gh attestation verify rusty-teams-<version>-windows-amd64.exe --repo sloncek/rusty-teams
 ```
 
 The output names the workflow, the tag and the commit. The same works on an installed `teams.exe`, which is the release file as downloaded or as the self-update installed it. For the release packages (AppImage, deb, rpm, `.flatpak`, `.pkg.tar.zst`), verify the downloaded package file; files unpacked from it are not release assets. Builds from source, such as the Nix flake or a distribution repository, are not release assets and cannot be verified this way.
@@ -38,3 +38,7 @@ sha256sum -c SHA256SUMS --ignore-missing
 ```
 
 Releases up to 0.10.1 have neither.
+
+A stable fork release also signs the Windows and Linux update binaries. The `.sig` file verifies the binary and the `.tag.sig` file binds it to the release tag. The updater checks both again before installing the verified bytes and rejects older releases or pre-releases on the stable channel. Accounts sharing an install use a filesystem lock to keep staging, verification, installation and rollback from overlapping.
+
+The updater writes the verified executable beside the installed executable, not inside the staging directory. Self-update refuses directories with shared write access or permissions it cannot verify. It does not install unsigned staged debug symbols. Previously staged files without a version signature must be downloaded again. Builds without a verification key cannot self-update; install a signed release manually to start receiving automatic updates. Run local Windows builds directly rather than placing them in the release staging directory.

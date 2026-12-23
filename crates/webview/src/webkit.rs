@@ -54,6 +54,18 @@ fn failure() -> Error {
     }
 }
 
+pub(crate) fn remove_data_store(id: Uuid) -> Result<()> {
+    let status = Command::new(std::env::current_exe().map_err(|_| failure())?)
+        .arg("--webkit-remove")
+        .arg(id.to_string())
+        .status()
+        .map_err(|_| failure())?;
+    if !status.success() {
+        return Err(failure());
+    }
+    Ok(())
+}
+
 fn profile_id(path: &Path) -> Result<Uuid> {
     std::fs::create_dir_all(path).map_err(|_| failure())?;
     let file = path.join("profile-id");
@@ -267,23 +279,13 @@ impl WebKitTransport {
     /// Call after dropping the host using this profile. WebKit owns its storage location.
     pub fn remove_profile(path: &Path) -> Result<()> {
         let file = path.join("profile-id");
-        if !file.exists() {
-            return Ok(());
-        }
-        let id = Uuid::parse_str(
-            std::fs::read_to_string(&file)
-                .map_err(|_| failure())?
-                .trim(),
-        )
-        .map_err(|_| failure())?;
-        let status = Command::new(std::env::current_exe().map_err(|_| failure())?)
-            .arg("--webkit-remove")
-            .arg(id.to_string())
-            .status()
-            .map_err(|_| failure())?;
-        if !status.success() {
-            return Err(failure());
-        }
+        let text = match std::fs::read_to_string(&file) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(_) => return Err(failure()),
+        };
+        let id = Uuid::parse_str(text.trim()).map_err(|_| failure())?;
+        remove_data_store(id)?;
         std::fs::remove_file(file).map_err(|_| failure())?;
         let _ = std::fs::remove_dir(path);
         Ok(())

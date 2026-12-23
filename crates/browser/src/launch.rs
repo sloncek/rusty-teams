@@ -21,8 +21,8 @@ pub trait Launcher: Send + Sync {
     fn spawn(&self, request: &LaunchRequest) -> Result<Option<PipeConnection>, BrowserError>;
 
     /// Stops a browser that holds this profile without the app having started it in this run,
-    /// for example one an earlier app version left running on a debugging port. Only for the
-    /// pipe, where no port tells about such a browser.
+    /// for example one an earlier app version left running on a debugging port, or a Firefox
+    /// that closed its port and kept the profile lock.
     fn stop_profile_holder(&self) -> Result<(), BrowserError> {
         Ok(())
     }
@@ -109,6 +109,32 @@ pub fn own_port_with_fallbacks(
         })
         .or_else(|| own_port(launcher, candidates))
         .or_else(|| fallbacks.iter().copied().find(|port| !listening(*port)))
+}
+
+/// Below the range Linux and macOS take the ports of outgoing connections from, so the port is
+/// still free when the browser restarts hours later.
+const PRIVATE_PORTS: std::ops::Range<u16> = 10_000..32_768;
+const PRIVATE_PORT_TRIES: usize = 32;
+
+/// The port for a Firefox of this profile: the one a Firefox left running on it serves, else a
+/// random free one. Until the app opens the only session Firefox allows, any program that
+/// knows the port could take it. `None` for every other browser.
+pub fn firefox_port(config: &Config) -> Option<u16> {
+    let platform = config.platform;
+    if config.engine != Engine::Firefox || !matches!(platform, Platform::Linux | Platform::Macos) {
+        return None;
+    }
+    crate::process::firefox_profile_holder(platform, &config.profile)
+        .filter(|pid| firefox_holder_still_serving(platform, pid))
+        .and_then(|pid| crate::process::firefox_debug_port(platform, &pid))
+        .or_else(random_free_port)
+}
+
+fn random_free_port() -> Option<u16> {
+    let span = u64::from(PRIVATE_PORTS.end - PRIVATE_PORTS.start);
+    (0..PRIVATE_PORT_TRIES)
+        .map(|_| PRIVATE_PORTS.start + (crate::browser::random_u64() % span) as u16)
+        .find(|port| std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, *port)).is_ok())
 }
 
 pub(crate) fn listening(port: u16) -> bool {
@@ -490,6 +516,9 @@ const CHILD_POLL: Duration = Duration::from_millis(100);
 /// How long a pipe browser gets after SIGTERM before SIGKILL, when it is killed rather than
 /// stopped.
 const KILL_TERM_WAIT: Duration = Duration::from_secs(3);
+/// How long a leftover Firefox gets to write cookies before SIGTERM. At 0.2 s a cookie written
+/// just before `browser.close` was lost; at 0.5 s it was on disk (#820).
+const FIREFOX_PROFILE_RELEASE: Duration = Duration::from_millis(500);
 
 impl Launcher for SystemLauncher {
     fn spawn(&self, request: &LaunchRequest) -> Result<Option<PipeConnection>, BrowserError> {
@@ -557,6 +586,9 @@ impl Launcher for SystemLauncher {
     }
 
     fn stop_profile_holder(&self) -> Result<(), BrowserError> {
+        if self.config.engine == Engine::Firefox {
+            return self.stop_firefox_profile_holder();
+        }
         if !self.config.uses_pipe() {
             return Ok(());
         }
@@ -656,6 +688,53 @@ impl Launcher for SystemLauncher {
             &self.config.profile,
         )
     }
+}
+
+impl SystemLauncher {
+    /// A Firefox that closed its debugging port but still holds the profile: give it a moment
+    /// to finish writing cookies, then SIGTERM. A browser that still listens on its own port
+    /// is this session's and is stopped through BiDi, never here. Another program on that
+    /// old port does not count: the next start may already have fallen back (#820).
+    fn stop_firefox_profile_holder(&self) -> Result<(), BrowserError> {
+        let platform = self.config.platform;
+        if !matches!(platform, Platform::Linux | Platform::Macos) {
+            return Ok(());
+        }
+        let Some(pid) = crate::process::firefox_profile_holder(platform, &self.config.profile)
+        else {
+            return Ok(());
+        };
+        if firefox_holder_still_serving(platform, &pid) {
+            return Ok(());
+        }
+        log::info!("stopping a Firefox left running on this profile (pid {pid})");
+        // SIGTERM sooner than this lost a cookie written just before `browser.close` (#820).
+        std::thread::sleep(FIREFOX_PROFILE_RELEASE);
+        // Recheck after the wait: the PID may have exited and been reused.
+        match crate::process::firefox_profile_holder(platform, &self.config.profile) {
+            Some(still) if still == pid && !firefox_holder_still_serving(platform, &pid) => {}
+            _ => return Ok(()),
+        }
+        let now = std::time::Instant::now();
+        if crate::process::stop_pid(platform, &pid, now, now + crate::process::EXIT_WAIT).is_ok() {
+            return Ok(());
+        }
+        match crate::process::firefox_profile_holder(platform, &self.config.profile) {
+            Some(still) if still == pid => crate::process::kill_pid(platform, &pid),
+            _ => Ok(()),
+        }
+    }
+}
+
+fn firefox_holder_still_serving(platform: Platform, pid: &str) -> bool {
+    let Some(port) = crate::process::firefox_debug_port(platform, pid) else {
+        return false;
+    };
+    listening(port)
+        && matches!(
+            crate::process::pid_listens_on(platform, pid, port),
+            Some(true)
+        )
 }
 
 /// The command that starts `executable` with `profile`. A Flatpak browser started from the
@@ -816,6 +895,49 @@ mod tests {
             own_port_with_fallbacks(&launcher, &[free], &[own]),
             Some(own)
         );
+    }
+
+    #[test]
+    fn a_random_port_is_free_and_changes_between_starts() {
+        let ports: std::collections::HashSet<u16> =
+            (0..8).filter_map(|_| random_free_port()).collect();
+        assert!(ports.len() > 1, "{ports:?}");
+        assert!(ports.iter().all(|port| PRIVATE_PORTS.contains(port)));
+    }
+
+    /// `FIREFOX=/path/to/firefox cargo t a_real_firefox -- --ignored`. Opens no web page.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "starts the Firefox named in FIREFOX"]
+    async fn a_real_firefox_is_found_again_on_its_random_port() {
+        let folder = tempfile::tempdir().unwrap();
+        let inputs = crate::ConfigInputs {
+            windows_variables: Default::default(),
+            linux_data_dir: Some(folder.path().to_path_buf()),
+            home_dir: None,
+            to_local: &str::to_owned,
+        };
+        let mut config = Config::resolve(Platform::Linux, 9222, &inputs).unwrap();
+        config.engine = Engine::Firefox;
+        config.search =
+            crate::config::BrowserSearch::Files(vec![std::env::var_os("FIREFOX").unwrap().into()]);
+        let port = firefox_port(&config).unwrap();
+        let config = config.with_port(port);
+
+        let browser = crate::Browser::with_apps(config.clone(), &[]);
+        browser.ensure_running().await.unwrap();
+        assert!(matches!(
+            crate::bidi::Bidi::new(port).connect().await,
+            Err(BrowserError::SessionTaken(_))
+        ));
+        drop(browser);
+
+        assert_eq!(firefox_port(&config), Some(port));
+        let next_start = crate::Browser::with_apps(config.clone(), &[]);
+        next_start.ensure_running().await.unwrap();
+        next_start.stop_or_kill().await.unwrap();
+        assert!(!listening(port));
+        assert_ne!(firefox_port(&config), Some(port));
     }
 
     #[test]

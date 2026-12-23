@@ -38,6 +38,9 @@ common:
   unknown: "不明"
 notice:
   generic_detail: "問題が発生しました: %{detail}"
+  messenger_runtime_required: "Messenger を利用できません。Microsoft Edge WebView2 Runtime を更新してから、Rusty Teams を再起動してください。"
+  messenger_start_failed: "Messenger を起動できませんでした。"
+  messenger_demo_offline: "デモモードはオフラインです。Messenger を使うには通常どおり Rusty Teams を開いてください。"
   refused_org_no_sign_in: "%{name} はまだ Rusty Teams で表示できないサインインを求めているため、ホーム組織を開いています"
   refused_org: "%{name} へのサインインが完了しなかったため、ホーム組織を開いています。再試行するには、もう一度 %{name} に切り替えてください。"
   personal_reaction_unavailable: "個人用 Teams Free ではまだ使えません: リアクションは送信されませんでした"

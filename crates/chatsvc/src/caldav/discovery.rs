@@ -75,22 +75,85 @@ async fn user_scheduling(
     Ok((addresses, outbox))
 }
 
+/// Resolves a server's `<d:href>` without trusting arbitrary sibling hosts.
 pub fn resolve_url(base: &str, href: &str) -> Result<String> {
-    if href.starts_with("http://") || href.starts_with("https://") {
-        return Ok(href.to_owned());
-    }
     let base = Url::parse(base).map_err(|e| Error::UnexpectedAnswer(e.to_string()))?;
-    Ok(base
+    let resolved = base
         .join(href)
-        .map_err(|e| Error::UnexpectedAnswer(e.to_string()))?
-        .to_string())
-}
-
-pub fn reject_https_downgrade(from: &str, to: &str) -> Result<()> {
-    if from.starts_with("https://") && to.starts_with("http://") {
+        .map_err(|e| Error::UnexpectedAnswer(e.to_string()))?;
+    if !allows_credentials(&base, &resolved) {
         return Err(Error::UnexpectedAnswer(
-            "CalDAV refused HTTPS to HTTP redirect (credentials would be sent in cleartext)".into(),
+            "CalDAV refused a link outside its server origin".into(),
         ));
     }
-    Ok(())
+    Ok(resolved.to_string())
+}
+
+pub(super) fn allows_credentials(configured: &Url, target: &Url) -> bool {
+    let supported = |url: &Url| {
+        matches!(url.scheme(), "http" | "https")
+            && url.host().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+    };
+    if !supported(configured) || !supported(target) {
+        return false;
+    }
+    configured.origin() == target.origin()
+        || (icloud_caldav_endpoint(configured) && icloud_caldav_endpoint(target))
+}
+
+// iCloud discovery can return a numbered CalDAV shard instead of the configured endpoint.
+fn icloud_caldav_endpoint(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.port().is_none()
+        && url.host_str().is_some_and(|host| {
+            host == "caldav.icloud.com"
+                || host
+                    .strip_prefix('p')
+                    .and_then(|host| host.strip_suffix("-caldav.icloud.com"))
+                    .is_some_and(|id| {
+                        !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())
+                    })
+        })
+}
+
+#[cfg(test)]
+mod resolve_tests {
+    use super::resolve_url;
+
+    #[test]
+    fn hrefs_stay_on_the_original_origin_or_an_icloud_calendar_shard() {
+        let base = "https://caldav.icloud.com/dav/";
+        assert_eq!(
+            resolve_url(base, "/123/principal/").unwrap(),
+            "https://caldav.icloud.com/123/principal/"
+        );
+        assert_eq!(
+            resolve_url(base, "https://p52-caldav.icloud.com/123/calendars/").unwrap(),
+            "https://p52-caldav.icloud.com/123/calendars/"
+        );
+        for foreign in [
+            "http://other.example/calendar",
+            "//other.example/calendar",
+            "https://other.example/calendar",
+            "http://caldav.icloud.com/dav/",
+            "https://caldav.icloud.com:8443/dav/",
+            "https://p52-caldav.icloud.com:8443/dav/",
+            "https://www.icloud.com/dav/",
+            "https://p52-caldav.icloud.com.example/dav/",
+            "https://guest@caldav.icloud.com/dav/",
+            "file:///tmp/calendar",
+        ] {
+            assert!(resolve_url(base, foreign).is_err(), "{foreign}");
+        }
+        assert!(resolve_url("https://dav.example.co.uk/", "https://calendar.co.uk/").is_err());
+        assert!(
+            resolve_url(
+                "https://calendar.one.example/",
+                "https://calendar.two.example/"
+            )
+            .is_err()
+        );
+    }
 }

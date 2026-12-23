@@ -111,18 +111,6 @@ fn rail_items(
             badge: count_badge_for(running),
         });
     }
-    #[cfg(target_os = "macos")]
-    if option_env!("RUSTY_TEAMS_MESSENGER_PREVIEW").is_some()
-        || std::env::var_os("RUSTY_TEAMS_MESSENGER_PREVIEW").is_some()
-    {
-        items.push(RailItem {
-            tab: SidebarTab::Messenger,
-            label: "Messenger".to_owned(),
-            shortcut_label: "Open Messenger",
-            icon: IconName::MessageSquare,
-            badge: RailBadge::None,
-        });
-    }
     items
 }
 
@@ -304,6 +292,19 @@ impl Render for RailView {
             calls,
             agents,
         );
+        #[cfg(any(target_os = "macos", windows))]
+        let items = items.into_iter().chain(
+            self.sidebar
+                .read(cx)
+                .tab_available(SidebarTab::Messenger, cx)
+                .then(|| RailItem {
+                    tab: SidebarTab::Messenger,
+                    label: "Messenger".to_owned(),
+                    shortcut_label: "Open Messenger",
+                    icon: IconName::MessageSquare,
+                    badge: RailBadge::None,
+                }),
+        );
         v_flex()
             .debug_selector(|| "shell/islands/rail".into())
             .w(px(RAIL_WIDTH))
@@ -315,7 +316,11 @@ impl Render for RailView {
             .track_scroll(&self.scroll)
             .gap(px(2.))
             .pt(px(0.))
-            .children(items.iter().map(|item| self.item(item, item.tab == active)))
+            .children(
+                items
+                    .into_iter()
+                    .map(|item| self.item(&item, item.tab == active)),
+            )
     }
 }
 
@@ -376,6 +381,37 @@ mod tests {
             .map(|item| item.tab)
             .collect();
         assert_eq!(tabs, [SidebarTab::Activity, SidebarTab::Chats]);
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[gpui_kit::test]
+    fn personal_context_cannot_open_messenger(cx: &mut gpui_kit::TestAppContext) {
+        use app_base::account_context::TeamsContext;
+        use gpui_kit::{AppContext as _, WindowOptions};
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            let (_, sidebar) = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                let store = std::sync::Arc::new(store::Store::open_in_memory().unwrap());
+                let mode = crate::app_state::Mode {
+                    demo: true,
+                    context: TeamsContext::Personal,
+                    ..Default::default()
+                };
+                let state = cx.new(|_| super::AppState::new(store, mode));
+                let activity = cx.new(|cx| super::ActivityCenter::new(state.clone(), window, cx));
+                let panel = cx.new(|cx| {
+                    crate::views::activity_panel::ActivityPanel::new(state.clone(), activity, cx)
+                });
+                cx.new(|cx| super::SidebarView::new(state, panel, None, cx))
+            })
+            .unwrap();
+            sidebar.update(cx, |sidebar, cx| {
+                assert!(!sidebar.tab_available(SidebarTab::Messenger, cx));
+                sidebar.open_tab(SidebarTab::Messenger, cx);
+                assert_eq!(sidebar.tab(), SidebarTab::Chats);
+            });
+        });
     }
 
     #[test]

@@ -531,6 +531,14 @@ pub(super) fn clear_share(control: &CallControl) {
     control.send(CallUpdate::LocalShare(None));
 }
 
+pub(super) fn drop_unstarted_portal(video: &mut LocalVideo, control: &CallControl) -> bool {
+    if !video.drop_unstarted_portal() {
+        return false;
+    }
+    clear_share(control);
+    true
+}
+
 pub(super) fn refresh_share_sources(
     updates: mpsc::UnboundedSender<CallUpdate>,
     mode: VideoMode,

@@ -6,6 +6,8 @@ mod team_keys;
 use crate::i18n::{tr, tr_with};
 use std::sync::Arc;
 
+#[cfg(windows)]
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::{elevation, h_flex, v_flex};
 use gpui_kit::*;
 
@@ -24,7 +26,7 @@ use super::downloads_dialog::downloads_button;
 use super::forward_dialog::{ForwardDialog, ForwardDialogEvent};
 use super::lightbox::Lightbox;
 use super::manage_team_page::ManageTeamPage;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 use super::messenger_preview::MessengerPreview;
 use super::notice_toast::NoticeToasts;
 use super::profile_card::{ProfileCard, ProfileCardEvent};
@@ -34,10 +36,10 @@ use super::shortcuts::{
     ClearChatFilters, DeclineCall, FilterMeetingChats, FilterMutedChats, FilterNonMeetingChats,
     FilterUnreadChats, FindInChat, HangUpCall, JoinMeetingFromToast, JumpToLastReadOrNewest,
     NextConversation, OpenActivity, OpenAgents, OpenCalendar, OpenCallsTab, OpenChannelsTab,
-    OpenChatFilter, OpenChatsTab, OpenDiagnostics, OpenLobbyList, OpenSaved, OpenSettings, PopOutSelectedChat,
-    PreviousConversation, PushToTalk, Scope, ShowShortcuts, StartAudioCall, StartVideoCall,
-    ToggleCallCamera, ToggleCallHand, ToggleCallShare, ZoomIn, ZoomOut, ZoomReset, ZoomShareIn,
-    ZoomShareOut, ZoomShareReset,
+    OpenChatFilter, OpenChatsTab, OpenDiagnostics, OpenLobbyList, OpenSaved, OpenSettings,
+    PopOutSelectedChat, PreviousConversation, PushToTalk, Scope, ShowShortcuts, StartAudioCall,
+    StartVideoCall, ToggleCallCamera, ToggleCallHand, ToggleCallShare, ZoomIn, ZoomOut, ZoomReset,
+    ZoomShareIn, ZoomShareOut, ZoomShareReset,
 };
 use super::shortcuts_dialog::{ShortcutsDialog, ShortcutsDialogEvent};
 use super::sidebar::{SidebarEvent, SidebarTab, SidebarView};
@@ -280,7 +282,7 @@ pub struct AppShell {
     rail_flyout_at_press: bool,
     sidebar: Entity<SidebarView>,
     calendar: Entity<CalendarView>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     messenger_preview: Option<MessengerPreview>,
     quick_pane: Entity<QuickViewPane>,
     manage_team_page: Entity<ManageTeamPage>,
@@ -332,21 +334,48 @@ pub struct AppShell {
 
 fn covers_conversation(tab: SidebarTab) -> bool {
     matches!(tab, SidebarTab::Calendar | SidebarTab::Calls) || {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         {
             tab == SidebarTab::Messenger
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         {
             false
         }
     }
 }
 
+#[cfg(any(target_os = "macos", windows))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MessengerPaneState {
+    Hidden,
+    Demo,
+    Native,
+    MissingProfile,
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn messenger_pane_state(
+    open: bool,
+    demo: bool,
+    profile_available: bool,
+    blocked: bool,
+) -> MessengerPaneState {
+    if !open || blocked {
+        MessengerPaneState::Hidden
+    } else if demo {
+        MessengerPaneState::Demo
+    } else if profile_available {
+        MessengerPaneState::Native
+    } else {
+        MessengerPaneState::MissingProfile
+    }
+}
+
 fn shell_event(event: &AppEvent) -> bool {
     // Sharing starts and stops through Call events. Repaint immediately so the
     // native Messenger view cannot remain over a Teams screen share.
-    if cfg!(target_os = "macos") && matches!(event, AppEvent::Call) {
+    if cfg!(any(target_os = "macos", windows)) && matches!(event, AppEvent::Call) {
         return true;
     }
     matches!(
@@ -382,6 +411,13 @@ impl AppShell {
     pub(crate) fn set_update_status(&mut self, update: UpdateStatus, cx: &mut Context<Self>) {
         self.update = update;
         cx.notify();
+    }
+
+    #[cfg(all(test, any(target_os = "macos", windows)))]
+    pub(crate) fn restore_messenger_for_test(&mut self, cx: &mut Context<Self>) {
+        self.sidebar.update(cx, |sidebar, cx| {
+            sidebar.restore_tab(SidebarTab::Messenger, None, cx)
+        });
     }
 
     #[cfg(test)]
@@ -677,7 +713,7 @@ impl AppShell {
             rail_flyout_at_press: false,
             sidebar,
             calendar,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             messenger_preview: None,
             quick_pane,
             manage_team_page,
@@ -821,7 +857,7 @@ impl AppShell {
             return;
         };
         if self.update == UpdateStatus::UpToDate {
-            if !updater::check(&paths) {
+            if updater::ready_version(&paths).is_none() {
                 return;
             }
             self.update = UpdateStatus::Ready;
@@ -1041,6 +1077,23 @@ impl AppShell {
 
     pub(crate) fn take_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle, cx);
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    pub(crate) fn close_messenger(&mut self) {
+        if let Some(preview) = self.messenger_preview.take() {
+            preview.close();
+        }
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    pub(crate) fn suppress_messenger(&mut self) {
+        #[cfg(target_os = "macos")]
+        self.close_messenger();
+        #[cfg(windows)]
+        if let Some(preview) = &self.messenger_preview {
+            preview.close();
+        }
     }
 
     fn apply_open_target(&mut self, cx: &mut Context<Self>) {
@@ -1553,7 +1606,7 @@ impl AppShell {
         &self,
         show_sidebar: bool,
         calendar_open: bool,
-        messenger_open: bool,
+        messenger_pane: Option<AnyElement>,
         quick_view_open: bool,
         calls_open: bool,
         manage_team_open: bool,
@@ -1593,13 +1646,8 @@ impl AppShell {
                         )
                     }),
             )
-            .child(match () {
-                #[cfg(target_os = "macos")]
-                _ if messenger_open => self
-                    .messenger_preview
-                    .as_ref()
-                    .map(|preview| preview.slot().into_any_element())
-                    .unwrap_or_else(|| div().into_any_element()),
+            .child(match messenger_pane {
+                Some(pane) => pane,
                 _ if calls_open => self
                     .calls_page
                     .clone()
@@ -1686,22 +1734,21 @@ impl Render for AppShell {
         self.toasts
             .update_failed(update_failure.as_deref(), window, cx);
         let calendar_tab = self.sidebar.read(cx).tab() == SidebarTab::Calendar;
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         let messenger_tab = self.sidebar.read(cx).tab() == SidebarTab::Messenger;
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         let messenger_tab = false;
         let chats_tab = self.sidebar.read(cx).tab() == SidebarTab::Chats;
         let calls_tab = self.sidebar.read(cx).tab() == SidebarTab::Calls;
         let splash = self.render_splash(window, cx);
         let calendar_open = calendar_tab;
         let messenger_open = messenger_tab;
-        #[cfg(target_os = "macos")]
-        {
-            let profile_dir = self
-                .state
-                .read(cx)
-                .account
-                .data_local_dir()
+        #[cfg(any(target_os = "macos", windows))]
+        let messenger_pane = {
+            let demo = self.state.read(cx).mode.demo;
+            let profile_dir = (!demo)
+                .then(|| self.state.read(cx).account.data_local_dir())
+                .flatten()
                 .and_then(|root| {
                     let state = self.state.read(cx);
                     let organization = state.org()?;
@@ -1710,36 +1757,77 @@ impl Render for AppShell {
                     let user = person.user_id.rsplit(':').next()?;
                     let user_id = uuid::Uuid::parse_str(user).ok()?;
                     Some(
-                        root.join("messenger-preview")
+                        root.join(crate::sign_out::MESSENGER_PROFILES)
                             .join(id.to_string())
                             .join(user_id.to_string()),
                     )
                 });
-            let sharing_screen = crate::loaded_orgs::call_holder(cx).is_some_and(|owner| {
-                owner
-                    .read(cx)
-                    .call
-                    .as_ref()
-                    .is_some_and(|call| call.model.local_share_source.is_some())
-            });
-            let should_show = messenger_open && profile_dir.is_some() && !sharing_screen;
-            if self.messenger_preview.as_ref().is_some_and(|preview| {
-                sharing_screen || Some(preview.profile_dir()) != profile_dir.as_deref()
-            }) {
-                if let Some(preview) = &self.messenger_preview {
-                    preview.close();
-                }
-                self.messenger_preview.take();
+            let sharing_screen = crate::loaded_orgs::messenger_share_blocked(cx);
+            let blocked = sharing_screen || open_dialogs != 0;
+            #[cfg(windows)]
+            let blocked = blocked
+                || self.state.read(cx).status_menu_open
+                || window.has_active_dialog(cx)
+                || window.has_active_sheet(cx);
+            let pane = messenger_pane_state(messenger_open, demo, profile_dir.is_some(), blocked);
+            if self
+                .messenger_preview
+                .as_ref()
+                .is_some_and(|preview| Some(preview.profile_dir()) != profile_dir.as_deref())
+            {
+                self.close_messenger();
             }
-            if !should_show {
+            if sharing_screen {
+                self.suppress_messenger();
+            }
+            if pane != MessengerPaneState::Native {
                 if let Some(preview) = &self.messenger_preview {
                     preview.hide();
                 }
             }
-            if should_show && self.messenger_preview.is_none() {
+            if pane == MessengerPaneState::Native && self.messenger_preview.is_none() {
                 self.messenger_preview = profile_dir.map(MessengerPreview::new);
             }
-        }
+            // Mounting the native slot makes it visible again, even after hide or close above.
+            messenger_open.then(|| match pane {
+                MessengerPaneState::Native => self
+                    .messenger_preview
+                    .as_ref()
+                    .map(|preview| preview.slot().into_any_element())
+                    .unwrap_or_else(|| div().into_any_element()),
+                MessengerPaneState::Demo | MessengerPaneState::MissingProfile => v_flex()
+                    .debug_selector(|| "shell/messenger-message".into())
+                    .size_full()
+                    .min_w_0()
+                    .items_center()
+                    .justify_center()
+                    .gap_3()
+                    .p_6()
+                    .text_color(theme::text())
+                    .child(
+                        div()
+                            .text_size(px(20.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Messenger"),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(480.))
+                            .text_center()
+                            .text_color(theme::text_muted())
+                            .child(tr(if pane == MessengerPaneState::Demo {
+                                "notice.messenger_demo_offline"
+                            } else {
+                                "notice.messenger_start_failed"
+                            })),
+                    )
+                    .into_any_element(),
+                MessengerPaneState::Hidden => div().into_any_element(),
+            })
+        };
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let messenger_pane = None;
         let calls_open = calls_tab;
         let show_sidebar = !calendar_open && !calls_open && !messenger_open;
         let quick_view_open = chats_tab && self.state.read(cx).quick_view.is_some();
@@ -2043,7 +2131,7 @@ impl Render for AppShell {
                         self.islands(
                             show_sidebar,
                             calendar_open,
-                            messenger_open,
+                            messenger_pane,
                             quick_view_open,
                             calls_open,
                             manage_team_open,
@@ -2086,6 +2174,47 @@ fn rising_in(islands: Div, splash: &Splash, window: &mut Window, cx: &App) -> An
         .top(px(splash::CONTENT_RISE_OFFSET * (1. - delta)))
         .opacity(delta)
         .into_any_element()
+}
+
+#[cfg(all(test, any(target_os = "macos", windows)))]
+mod messenger_pane_tests {
+    use super::{MessengerPaneState, messenger_pane_state};
+
+    #[test]
+    fn demo_never_opens_a_native_profile() {
+        assert_eq!(
+            messenger_pane_state(true, true, false, false),
+            MessengerPaneState::Demo
+        );
+        assert_eq!(
+            messenger_pane_state(true, true, true, false),
+            MessengerPaneState::Demo
+        );
+    }
+
+    #[test]
+    fn native_profile_requires_an_unblocked_tab_and_valid_identity() {
+        assert_eq!(
+            messenger_pane_state(true, false, true, false),
+            MessengerPaneState::Native
+        );
+        assert_eq!(
+            messenger_pane_state(true, false, false, false),
+            MessengerPaneState::MissingProfile
+        );
+        assert_eq!(
+            messenger_pane_state(true, true, false, true),
+            MessengerPaneState::Hidden
+        );
+        assert_eq!(
+            messenger_pane_state(true, false, true, true),
+            MessengerPaneState::Hidden
+        );
+        assert_eq!(
+            messenger_pane_state(false, false, true, false),
+            MessengerPaneState::Hidden
+        );
+    }
 }
 
 #[cfg(test)]

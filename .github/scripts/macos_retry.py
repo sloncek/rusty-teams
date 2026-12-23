@@ -7,8 +7,9 @@ token does, so a second miss stays for a person to rerun. Only the newest run of
 is rerun: rerunning an older one would cancel the newer one through the workflow's concurrency.
 A job cancelled for any other reason (a newer push, a timeout) stays as it is.
 
-In a Build run GitHub reruns the jobs that need the macOS job as well, so the Release job runs
-again and adds the macOS zip to the release it already published without it.
+In a Build run GitHub reruns dependent jobs too. The release still requires all tests and
+platform assets. If more than one macOS job missed a runner, only the first is retried
+automatically.
 """
 
 import json
@@ -17,8 +18,11 @@ import subprocess
 import sys
 import urllib.parse
 
-# The workflow file of the finished run and the name of its macOS job.
-JOBS = {"test.yml": "macOS check", "build.yml": "macOS"}
+# Workflow file and the exact job names reported by the Actions API.
+JOBS = {
+    "test.yml": ("macOS Apple Silicon check",),
+    "build.yml": ("macOS", "tests / macOS Apple Silicon check"),
+}
 NOT_ACQUIRED = "was not acquired by Runner"
 MAX_ATTEMPTS = 2
 
@@ -51,8 +55,8 @@ def is_newest(runs: list[dict], run_id: int, head_repository: str) -> bool:
 
 def main() -> int:
     workflow = os.path.basename(os.environ["WORKFLOW_PATH"])
-    name = JOBS.get(workflow)
-    if name is None:
+    names = JOBS.get(workflow)
+    if names is None:
         print(f"{workflow} has no macOS job to rerun")
         return 0
     repository = os.environ["REPO"]
@@ -69,10 +73,12 @@ def main() -> int:
         found = json.loads(gh_api(f"repos/{repository}/check-runs/{job_id}/annotations?per_page=100"))
         return [annotation.get("message", "") for annotation in found]
 
-    job_id, reason = job_to_retry(jobs, name, annotations, attempt, newest_run)
-    print(reason)
-    if job_id is not None:
-        gh_api("-X", "POST", f"repos/{repository}/actions/jobs/{job_id}/rerun")
+    for name in names:
+        job_id, reason = job_to_retry(jobs, name, annotations, attempt, newest_run)
+        print(reason)
+        if job_id is not None:
+            gh_api("-X", "POST", f"repos/{repository}/actions/jobs/{job_id}/rerun")
+            break
     return 0
 
 

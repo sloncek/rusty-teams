@@ -906,6 +906,9 @@ fn with_own_port(
         // port to share out, and none to probe. A port a developer asked for stays theirs.
         return config;
     }
+    if let Some(port) = browser::firefox_port(&config) {
+        return config.with_port(port);
+    }
     let launcher = browser::SystemLauncher::new(config.clone());
     let fallbacks = account.fallback_ports(browser::DEFAULT_PORT);
     let port = browser::own_port_with_fallbacks(&launcher, candidates, &fallbacks)
@@ -1539,5 +1542,8 @@ mod tests {
         let timeouts = browser::Timeouts::default();
         let worst_case = timeouts.msal_key + timeouts.profile_release + Duration::from_secs(3);
         assert!(STOP_TIMEOUT >= worst_case);
+        // Firefox: MSAL key, then SIGTERM after QUIT_GRACE (5 s), then a moment to exit.
+        let firefox = timeouts.msal_key + Duration::from_secs(5) + Duration::from_millis(500);
+        assert!(STOP_TIMEOUT >= firefox);
     }
 }

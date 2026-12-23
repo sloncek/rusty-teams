@@ -1,7 +1,10 @@
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::oneshot;
 
 use crate::background::BackgroundChoice;
 use crate::breakout::BreakoutMove;
@@ -45,7 +48,10 @@ pub enum CallCommand {
         source: ShareSource,
         generation: u64,
     },
-    AbandonPortalShare,
+    PortalShareEnded {
+        generation: u64,
+        notice: Option<String>,
+    },
     StopShare,
     SetShareSound(bool),
     SetShareMotion(bool),
@@ -177,6 +183,8 @@ pub enum CallUpdate {
     ScreenShare(Option<String>),
     Camera(bool),
     Cameras(Vec<CameraDevice>),
+    PreparingShare(SharePreparation),
+    SharePreparationFailed,
     LocalShare(Option<ShareSource>),
     SharePicker(SharePicker),
     ShareSources(Vec<ShareSource>),
@@ -225,10 +233,36 @@ pub enum CallUpdate {
     Notice(String),
 }
 
+#[derive(Debug, Clone)]
+pub struct SharePreparation(Arc<Mutex<Option<oneshot::Sender<()>>>>);
+
+impl PartialEq for SharePreparation {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl SharePreparation {
+    pub fn ready(&self) {
+        if let Some(reply) = self.0.lock().unwrap().take() {
+            let _ = reply.send(());
+        }
+    }
+}
+
 pub struct CallHandle {
     pub commands: UnboundedSender<CallCommand>,
     pub updates: UnboundedReceiver<CallUpdate>,
     pub video: Arc<VideoHub>,
+    require_share_preparation: Arc<AtomicBool>,
+}
+
+impl CallHandle {
+    /// The desktop shell must hide its private surfaces before native capture starts.
+    pub fn require_share_preparation(&self) {
+        self.require_share_preparation
+            .store(true, Ordering::Release);
+    }
 }
 
 pub struct CallControl {
@@ -241,17 +275,20 @@ pub struct CallControl {
     /// Commands already taken out of the channel, in the order they came.
     seen: Vec<CallCommand>,
     pub video: Arc<VideoHub>,
+    require_share_preparation: Arc<AtomicBool>,
 }
 
 pub fn call_channel() -> (CallHandle, CallControl) {
     let (command_sender, command_receiver) = unbounded_channel();
     let (update_sender, update_receiver) = unbounded_channel();
     let video = VideoHub::new(update_sender.clone());
+    let require_share_preparation = Arc::new(AtomicBool::new(false));
     (
         CallHandle {
             commands: command_sender.clone(),
             updates: update_receiver,
             video: video.clone(),
+            require_share_preparation: require_share_preparation.clone(),
         },
         CallControl {
             preview_camera: None,
@@ -261,11 +298,60 @@ pub fn call_channel() -> (CallHandle, CallControl) {
             deferred: Vec::new(),
             seen: Vec::new(),
             video,
+            require_share_preparation,
         },
     )
 }
 
 impl CallControl {
+    pub(crate) async fn prepare_share(&mut self) -> Result<()> {
+        if !self.require_share_preparation.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        if self.share_cancel_waits() {
+            return Err(Error::Cancelled);
+        }
+        let (reply, ready) = oneshot::channel();
+        let request = SharePreparation(Arc::new(Mutex::new(Some(reply))));
+        self.send(CallUpdate::PreparingShare(request));
+        let cancelled = async {
+            while let Some(command) = self.commands.recv().await {
+                let cancels_share = Self::cancels_share(&command);
+                self.seen.push(command);
+                if cancels_share {
+                    break;
+                }
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = cancelled => Err(Error::Cancelled),
+            result = tokio::time::timeout(Duration::from_secs(1), ready) => match result {
+                Ok(Ok(())) => Ok(()),
+                _ => Err(Error::Callback("privacy preparation did not finish".into())),
+            },
+        }
+    }
+
+    fn cancels_share(command: &CallCommand) -> bool {
+        matches!(
+            command,
+            CallCommand::StopShare
+                | CallCommand::Hold(true)
+                | CallCommand::HoldForSwitch
+                | CallCommand::Hangup
+                | CallCommand::EndMeeting
+        )
+    }
+
+    pub(crate) fn share_cancel_waits(&mut self) -> bool {
+        self.take_waiting();
+        self.deferred
+            .iter()
+            .chain(&self.seen)
+            .any(Self::cancels_share)
+    }
+
     /// Bind this outgoing call before it is queued, without changing the
     /// default camera for other calls sharing the engine.
     pub fn bind_preview_camera(&mut self, camera: crate::camera::CameraBinding) {
@@ -444,6 +530,33 @@ impl CallControl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn native_capture_waits_for_the_desktop_to_hide_private_surfaces() {
+        let (mut handle, mut control) = call_channel();
+        control.prepare_share().await.unwrap();
+        assert!(handle.updates.try_recv().is_err());
+        handle.require_share_preparation();
+        let mut waiting = std::pin::pin!(control.prepare_share());
+        tokio::select! {
+            result = &mut waiting => panic!("released before the desktop replied: {result:?}"),
+            request = handle.updates.recv() => {
+                let Some(CallUpdate::PreparingShare(request)) = request else {
+                    panic!("no preparation request");
+                };
+                request.ready();
+            }
+        }
+        waiting.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn capture_does_not_start_if_the_desktop_drops_the_request() {
+        let (handle, mut control) = call_channel();
+        handle.require_share_preparation();
+        drop(handle);
+        assert!(control.prepare_share().await.is_err());
+    }
 
     #[test]
     fn setup_takes_the_latest_background_without_reordering_other_commands() {

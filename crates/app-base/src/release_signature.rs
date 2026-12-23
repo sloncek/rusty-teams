@@ -6,6 +6,7 @@ use base64::engine::general_purpose::STANDARD;
 use ring::signature::{ED25519, UnparsedPublicKey};
 
 pub const SIGNATURE_SUFFIX: &str = ".sig";
+pub const TAG_SIGNATURE_SUFFIX: &str = ".tag.sig";
 const PUBLIC_KEY_BYTES: usize = 32;
 
 static PUBLIC_KEYS: OnceLock<Vec<[u8; PUBLIC_KEY_BYTES]>> = OnceLock::new();
@@ -39,8 +40,16 @@ fn decode_public_key(encoded: &str) -> Result<[u8; PUBLIC_KEY_BYTES], String> {
 }
 
 pub fn signature_path(file: &Path) -> PathBuf {
+    sidecar_path(file, SIGNATURE_SUFFIX)
+}
+
+pub fn tag_signature_path(file: &Path) -> PathBuf {
+    sidecar_path(file, TAG_SIGNATURE_SUFFIX)
+}
+
+fn sidecar_path(file: &Path, suffix: &str) -> PathBuf {
     let mut name = file.file_name().unwrap_or_default().to_owned();
-    name.push(SIGNATURE_SUFFIX);
+    name.push(suffix);
     file.with_file_name(name)
 }
 
@@ -71,22 +80,51 @@ fn verify_with(key: &[u8], bytes: &[u8], signature: &str) -> Result<(), String> 
         .map_err(|_| "update signature does not match".to_owned())
 }
 
-/// Staged executables require a configured verification key, including on startup.
-pub fn verify_file(file: &Path) -> Result<(), String> {
+// Keep this message identical to the one signed by .github/workflows/build.yml.
+pub(crate) fn tag_message(tag: &str, bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+
+    format!(
+        "rusty-teams update {tag} sha256:{:x}\n",
+        Sha256::digest(bytes)
+    )
+}
+
+pub fn verify_tag(tag: &str, bytes: &[u8], signature: &str) -> Result<(), String> {
+    verify(tag_message(tag, bytes).as_bytes(), signature)
+        .map_err(|_| "update signature does not match its version".to_owned())
+}
+
+/// Staged executables must still match both signatures, including on startup.
+pub fn verify_file(file: &Path, tag: &str) -> Result<(), String> {
+    verified_bytes(file, tag).map(drop)
+}
+
+pub(crate) fn verified_bytes(file: &Path, tag: &str) -> Result<Vec<u8>, String> {
     match PUBLIC_KEYS.get() {
-        Some(keys) => verify_file_with_keys(file, keys),
+        Some(keys) => verified_bytes_with_keys(file, tag, keys),
         None => Err("this build has no release verification key".to_owned()),
     }
 }
 
-pub(crate) fn verify_file_with_keys(
+pub(crate) fn verified_bytes_with_keys(
     file: &Path,
+    tag: &str,
     keys: &[[u8; PUBLIC_KEY_BYTES]],
-) -> Result<(), String> {
-    let signature = std::fs::read_to_string(signature_path(file))
-        .map_err(|_| "staged update has no signature".to_owned())?;
-    let bytes = std::fs::read(file).map_err(|error| error.to_string())?;
-    verify_with_any(keys, &bytes, &signature)
+) -> Result<Vec<u8>, String> {
+    use crate::updater::read_staged_file;
+
+    let signature = read_staged_file(&signature_path(file))
+        .map_err(|error| format!("read staged update signature: {error}"))?;
+    let tag_signature = read_staged_file(&tag_signature_path(file))
+        .map_err(|error| format!("read staged update version signature: {error}"))?;
+    let signature = std::str::from_utf8(&signature).map_err(|error| error.to_string())?;
+    let tag_signature = std::str::from_utf8(&tag_signature).map_err(|error| error.to_string())?;
+    let bytes = read_staged_file(file).map_err(|error| error.to_string())?;
+    verify_with_any(keys, &bytes, signature)?;
+    verify_with_any(keys, tag_message(tag, &bytes).as_bytes(), tag_signature)
+        .map_err(|_| "staged update signature does not match its version".to_owned())?;
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -109,10 +147,10 @@ mod tests {
         let file = directory.path().join("teams");
         std::fs::write(&file, b"MZ release").unwrap();
         std::fs::write(signature_path(&file), "").unwrap();
-        assert!(verify_file(&file).is_err());
-        assert!(verify_file_with_keys(&file, &[[1; 32]]).is_err());
+        assert!(verify_file(&file, "v1.2.0").is_err());
+        assert!(verified_bytes_with_keys(&file, "v1.2.0", &[[1; 32]]).is_err());
         std::fs::remove_file(signature_path(&file)).unwrap();
-        assert!(verify_file_with_keys(&file, &[[1; 32]]).is_err());
+        assert!(verified_bytes_with_keys(&file, "v1.2.0", &[[1; 32]]).is_err());
         assert!(!crate::updater::self_update_allowed());
     }
 
@@ -126,6 +164,32 @@ mod tests {
         assert!(verify_with(key, b"MZ release", "not base64!").is_err());
         let other = key_pair();
         assert!(verify_with(other.public_key().as_ref(), b"MZ release", &signature).is_err());
+    }
+
+    #[test]
+    fn the_version_signature_matches_only_its_release() {
+        let pair = key_pair();
+        let input = b"MZ release";
+        let signed_tag = "v1.2.0";
+        let signature = STANDARD.encode(
+            pair.sign(tag_message(signed_tag, input).as_bytes())
+                .as_ref(),
+        );
+        let key = pair.public_key().as_ref();
+        assert!(verify_with(key, tag_message(signed_tag, input).as_bytes(), &signature).is_ok());
+        assert!(verify_with(key, tag_message("v1.2.1", input).as_bytes(), &signature).is_err());
+        assert!(
+            verify_with(
+                key,
+                tag_message(signed_tag, b"MZ updated").as_bytes(),
+                &signature
+            )
+            .is_err()
+        );
+        assert_eq!(
+            tag_message(signed_tag, b""),
+            "rusty-teams update v1.2.0 sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n"
+        );
     }
 
     #[test]
