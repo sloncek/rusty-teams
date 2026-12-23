@@ -17,6 +17,8 @@ Signing out of Rusty Teams removes the current account's Messenger profiles alon
 
 On macOS and Windows, screen capture waits for the main window to close Messenger before capture starts. On macOS, this also precedes opening the system picker, which can begin capture before delivering its selected source. A main window already closed into the macOS tray has no surface to close. The pane stays closed while preparing or sharing; if the desktop does not acknowledge the request, capture does not start.
 
+Demo mode shows an offline message instead of opening a Messenger view or accessing any Messenger profile. Normal work-account sessions continue to use their isolated native views.
+
 ## Consequences
 
 Messenger keeps its own session across app restarts and account or organization changes cannot reuse another profile. The Messenger host allowlist is separate from the Microsoft allowlist and must be tested when either changes. The Messenger tab fails closed if WebView2 cannot enforce the navigation, download, external-app or pop-up policy; users must update the runtime and restart Rusty Teams. Real-account sign-in and MFA still require an authorized manual test.

@@ -345,6 +345,33 @@ fn covers_conversation(tab: SidebarTab) -> bool {
     }
 }
 
+#[cfg(any(target_os = "macos", windows))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MessengerPaneState {
+    Hidden,
+    Demo,
+    Native,
+    MissingProfile,
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn messenger_pane_state(
+    open: bool,
+    demo: bool,
+    profile_available: bool,
+    blocked: bool,
+) -> MessengerPaneState {
+    if !open || blocked {
+        MessengerPaneState::Hidden
+    } else if demo {
+        MessengerPaneState::Demo
+    } else if profile_available {
+        MessengerPaneState::Native
+    } else {
+        MessengerPaneState::MissingProfile
+    }
+}
+
 fn shell_event(event: &AppEvent) -> bool {
     // Sharing starts and stops through Call events. Repaint immediately so the
     // native Messenger view cannot remain over a Teams screen share.
@@ -384,6 +411,13 @@ impl AppShell {
     pub(crate) fn set_update_status(&mut self, update: UpdateStatus, cx: &mut Context<Self>) {
         self.update = update;
         cx.notify();
+    }
+
+    #[cfg(all(test, any(target_os = "macos", windows)))]
+    pub(crate) fn restore_messenger_for_test(&mut self, cx: &mut Context<Self>) {
+        self.sidebar.update(cx, |sidebar, cx| {
+            sidebar.restore_tab(SidebarTab::Messenger, None, cx)
+        });
     }
 
     #[cfg(test)]
@@ -1711,11 +1745,10 @@ impl Render for AppShell {
         let messenger_open = messenger_tab;
         #[cfg(any(target_os = "macos", windows))]
         let messenger_pane = {
-            let profile_dir = self
-                .state
-                .read(cx)
-                .account
-                .data_local_dir()
+            let demo = self.state.read(cx).mode.demo;
+            let profile_dir = (!demo)
+                .then(|| self.state.read(cx).account.data_local_dir())
+                .flatten()
                 .and_then(|root| {
                     let state = self.state.read(cx);
                     let organization = state.org()?;
@@ -1730,13 +1763,13 @@ impl Render for AppShell {
                     )
                 });
             let sharing_screen = crate::loaded_orgs::messenger_share_blocked(cx);
-            let should_show =
-                messenger_open && profile_dir.is_some() && !sharing_screen && open_dialogs == 0;
+            let blocked = sharing_screen || open_dialogs != 0;
             #[cfg(windows)]
-            let should_show = should_show
-                && !self.state.read(cx).status_menu_open
-                && !window.has_active_dialog(cx)
-                && !window.has_active_sheet(cx);
+            let blocked = blocked
+                || self.state.read(cx).status_menu_open
+                || window.has_active_dialog(cx)
+                || window.has_active_sheet(cx);
+            let pane = messenger_pane_state(messenger_open, demo, profile_dir.is_some(), blocked);
             if self
                 .messenger_preview
                 .as_ref()
@@ -1747,21 +1780,50 @@ impl Render for AppShell {
             if sharing_screen {
                 self.suppress_messenger();
             }
-            if !should_show {
+            if pane != MessengerPaneState::Native {
                 if let Some(preview) = &self.messenger_preview {
                     preview.hide();
                 }
             }
-            if should_show && self.messenger_preview.is_none() {
+            if pane == MessengerPaneState::Native && self.messenger_preview.is_none() {
                 self.messenger_preview = profile_dir.map(MessengerPreview::new);
             }
             // Mounting the native slot makes it visible again, even after hide or close above.
-            messenger_open.then(|| {
-                self.messenger_preview
+            messenger_open.then(|| match pane {
+                MessengerPaneState::Native => self
+                    .messenger_preview
                     .as_ref()
-                    .filter(|_| should_show)
                     .map(|preview| preview.slot().into_any_element())
-                    .unwrap_or_else(|| div().into_any_element())
+                    .unwrap_or_else(|| div().into_any_element()),
+                MessengerPaneState::Demo | MessengerPaneState::MissingProfile => v_flex()
+                    .debug_selector(|| "shell/messenger-message".into())
+                    .size_full()
+                    .min_w_0()
+                    .items_center()
+                    .justify_center()
+                    .gap_3()
+                    .p_6()
+                    .text_color(theme::text())
+                    .child(
+                        div()
+                            .text_size(px(20.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Messenger"),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(480.))
+                            .text_center()
+                            .text_color(theme::text_muted())
+                            .child(tr(if pane == MessengerPaneState::Demo {
+                                "notice.messenger_demo_offline"
+                            } else {
+                                "notice.messenger_start_failed"
+                            })),
+                    )
+                    .into_any_element(),
+                MessengerPaneState::Hidden => div().into_any_element(),
             })
         };
         #[cfg(not(any(target_os = "macos", windows)))]
@@ -2112,6 +2174,47 @@ fn rising_in(islands: Div, splash: &Splash, window: &mut Window, cx: &App) -> An
         .top(px(splash::CONTENT_RISE_OFFSET * (1. - delta)))
         .opacity(delta)
         .into_any_element()
+}
+
+#[cfg(all(test, any(target_os = "macos", windows)))]
+mod messenger_pane_tests {
+    use super::{MessengerPaneState, messenger_pane_state};
+
+    #[test]
+    fn demo_never_opens_a_native_profile() {
+        assert_eq!(
+            messenger_pane_state(true, true, false, false),
+            MessengerPaneState::Demo
+        );
+        assert_eq!(
+            messenger_pane_state(true, true, true, false),
+            MessengerPaneState::Demo
+        );
+    }
+
+    #[test]
+    fn native_profile_requires_an_unblocked_tab_and_valid_identity() {
+        assert_eq!(
+            messenger_pane_state(true, false, true, false),
+            MessengerPaneState::Native
+        );
+        assert_eq!(
+            messenger_pane_state(true, false, false, false),
+            MessengerPaneState::MissingProfile
+        );
+        assert_eq!(
+            messenger_pane_state(true, true, false, true),
+            MessengerPaneState::Hidden
+        );
+        assert_eq!(
+            messenger_pane_state(true, false, true, true),
+            MessengerPaneState::Hidden
+        );
+        assert_eq!(
+            messenger_pane_state(false, false, true, false),
+            MessengerPaneState::Hidden
+        );
+    }
 }
 
 #[cfg(test)]

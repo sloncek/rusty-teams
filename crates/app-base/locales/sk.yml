@@ -40,6 +40,7 @@ notice:
   generic_detail: "Vyskytla sa chyba: %{detail}"
   messenger_runtime_required: "Messenger nie je dostupný. Aktualizujte Microsoft Edge WebView2 Runtime a potom reštartujte Rusty Teams."
   messenger_start_failed: "Messenger sa nepodarilo spustiť."
+  messenger_demo_offline: "Režim ukážky je offline. Ak chcete používať Messenger, otvorte Rusty Teams bežným spôsobom."
   refused_org_no_sign_in: "Organizácia %{name} vyžaduje prihlásenie, ktoré Rusty Teams zatiaľ nedokáže zobraziť, preto je otvorená vaša domovská organizácia."
   refused_org: "Prihlásenie do organizácie %{name} sa nedokončilo, preto je otvorená vaša domovská organizácia. Ak to chcete skúsiť znova, prepnite sa opäť na %{name}."
   personal_reaction_unavailable: "V osobnom Teams Free zatiaľ nie je dostupné: reakcia nebola odoslaná"
